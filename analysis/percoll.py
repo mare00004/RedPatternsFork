@@ -71,8 +71,8 @@ def _(L_eff, R_max, R_min, l, np, offset, p, w_L):
 
 @app.cell
 def _(DZ, N, P_0, np, p_eff, plt):
-    z = (np.arange(N) + 0.5) * DZ
-    y = p_eff(z) + P_0
+    z = np.arange(N + 1) * DZ
+    y = P_0 - p_eff(z)
 
     plt.plot(z, y)
     return

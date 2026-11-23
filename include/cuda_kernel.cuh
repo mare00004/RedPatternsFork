@@ -31,7 +31,6 @@ __global__ void CuKernelComputeFluxFVM(
     const double *__restrict__ p,
     const double *__restrict__ R,
     const double *__restrict__ I_face,
-    const double *__restrict__ gradWing,
     double *__restrict__ faceVelocity);
 __global__ void CuKernelValidatePhiStep(
     const double *__restrict__ phi,

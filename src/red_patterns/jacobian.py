@@ -36,9 +36,13 @@ class TaylorFVM:
         return (np.arange(self.n) + 0.5) * self.h
 
     @property
+    def z_face(self):
+        return np.arange(self.n + 1) * self.h
+
+    @property
     def percoll(self):
         # LINEAR_FULL; for ZERO alpha=0 makes this profile irrelevant.
-        return 1115.0 - 30.0 * self.z / self.length
+        return 1115.0 - 30.0 * self.z_face / self.length
 
     def interaction(self, psi):
         """Interior faces only; endpoint fluxes are prescribed separately."""
@@ -50,7 +54,7 @@ class TaylorFVM:
                 + self.mu / self.h**3 * (d - 3*c + 3*b - a))
 
     def velocity(self, u):
-        p_face = (self.percoll[:-1] + self.percoll[1:]) / 2
+        p_face = self.percoll[1:-1]
         return (-self.alpha * (self.rho[:, None] - p_face)
                 - self.beta * self.interaction(np.asarray(u, dtype=np.float64).sum(axis=0)))
 

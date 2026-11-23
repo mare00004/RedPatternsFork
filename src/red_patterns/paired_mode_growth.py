@@ -39,7 +39,8 @@ def early_prefix(values, time, *, floor=0., min_samples=8, log_tolerance=0.05,
     Every prefix must remain above the floor, retain one sign and have maximum
     absolute log residual <= log_tolerance. No late-window search or saturation
     model is used. A successful prefix is a diagnostic, not proof of linearity.
-    Empirical mode uses RMS log residual instead of the maximum and preserves
+    Empirical mode uses sqrt(SSE/(n-2)) instead of the maximum: the residual
+    standard deviation accounts for the fitted intercept and slope. It preserves
     uncertain slope estimates. Sign changes and the precision floor still stop
     either method.
     """
@@ -61,9 +62,9 @@ def early_prefix(values, time, *, floor=0., min_samples=8, log_tolerance=0.05,
             reason = "Initial prefix is constant or unresolved."
             break
         errors = np.log(np.abs(v)) - fit.log_fitted
-        residual = np.sqrt(np.mean(errors**2)) if empirical else np.max(np.abs(errors))
+        residual = np.sqrt(np.sum(errors**2) / (len(errors) - 2)) if empirical else np.max(np.abs(errors))
         if residual > log_tolerance:
-            metric = "RMS log residual" if empirical else "max |log residual|"
+            metric = "log residual standard deviation" if empirical else "max |log residual|"
             reason = f"Next prefix exceeds {metric} = {log_tolerance:g}."
             break
         best, count = fit, end

@@ -705,6 +705,12 @@ def _(fft_time_index, inspect_run, inspect_time, run_h5, run_store_fields):
         with h5py.File(run_h5, "r") as _h5:
             _percoll_dataset = _h5["fields/percoll"]
             _percoll = np.asarray(_percoll_dataset[fft_time_index], dtype=np.float64)
+            # Older runs stored N cell values; current runs store N + 1 faces.
+            _percoll_z = (
+                inspect_run.z
+                if _percoll.size == inspect_run.z.size
+                else np.asarray(_h5["coords/z_face"], dtype=np.float64)
+            )
             _definition_attr = _percoll_dataset.attrs.get("definition", "")
             _percoll_definition = (
                 _definition_attr.decode("utf-8")
@@ -722,9 +728,9 @@ def _(fft_time_index, inspect_run, inspect_time, run_h5, run_store_fields):
             _physical_percoll = 1100.0 - _percoll
 
         _percoll_fig, _percoll_ax = plt.subplots(constrained_layout=True)
-        _percoll_ax.plot(100.0 * inspect_run.z, _physical_percoll, color="#7c3aed")
+        _percoll_ax.plot(100.0 * _percoll_z, _physical_percoll, color="#7c3aed")
         _percoll_ax.set_xlabel(r"$z$ [cm]")
-        _percoll_ax.set_ylabel("Percoll field")
+        _percoll_ax.set_ylabel("Percoll density [g/L]")
         _percoll_ax.set_title(
             rf"Percoll field at $t={inspect_time[fft_time_index]:.3f}\,\mathrm{{s}}$"
         )

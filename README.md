@@ -148,7 +148,22 @@ The result of running the simulation with a given set of parameters will be a si
 
 The structure of the HDF5 file is:
 
-...
+| Dataset | Shape | Coordinates |
+| --- | --- | --- |
+| `/time` | `(T,)` | saved times in seconds |
+| `/coords/rho` | `(N,)` | density bins |
+| `/coords/z` | `(N,)` | cell centers, `(i + 1/2) DZ` |
+| `/coords/z_face` | `(N + 1,)` | cell faces, `f DZ`, including both boundaries |
+| `/fields/phi` | `(T, N, N)` | time, rho, z |
+| `/fields/psi` | `(T, N)` | time, z |
+| `/fields/percoll` | `(T, N + 1)` | time, z_face; physical density in g/L |
+| `/fields/face_velocity` | `(T, N, N + 1)` | time, rho, z_face |
+| `/fields/face_flux` | `(T, N, N + 1)` | time, rho, z_face |
+
+Fields are saved according to the selected `--store` options. All Percoll
+profiles are evaluated directly at faces and used there by the flux calculation.
+Older files store Percoll at the `N` cell centers; the workbench supports both
+layouts. New files identify its coordinates as `time z_face`.
 
 ## Workflows
 

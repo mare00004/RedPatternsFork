@@ -252,24 +252,12 @@ __global__ void CuKernelConv(double *psi, double *I, double *convKernel, int M, 
     }
 }
 
-__device__ inline double pressure_cell_value(
-    const double *__restrict__ p,
-    const double *__restrict__ gradWing,
-    int idx,
-    int N) {
-    // return (idx > wingL && idx < N - 1 - wingL)
-    //            ? p[idx]
-    //            : gradWing[idx];
-    return p[idx];
-}
-
 __global__ void CuKernelComputeFluxFVM(
     const double *__restrict__ phi,
     double *__restrict__ J,
     const double *__restrict__ p,
     const double *__restrict__ R,
     const double *__restrict__ I_face,
-    const double *__restrict__ gradWing,
     double *__restrict__ faceVelocity) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x; // face index: 0 ... N
     const int j = blockIdx.y * blockDim.y + threadIdx.y; // rho index
@@ -295,14 +283,8 @@ __global__ void CuKernelComputeFluxFVM(
     const int left = i - 1;
     const int right = i;
 
-    const double p_left =
-        pressure_cell_value(p, gradWing, left, N);
-
-    const double p_right =
-        pressure_cell_value(p, gradWing, right, N);
-
     // Physical Percoll density p(z, t) at the face.
-    const double p_face = 0.5 * (p_left + p_right);
+    const double p_face = p[i];
 
     // No smoothing of I_face: the canonical taylor branch uses I directly,
     // so any low-pass filter here biases the linear-stability spectrum of

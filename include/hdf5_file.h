@@ -16,7 +16,7 @@ typedef struct {
     hid_t dsetTime;         // /time (time, )
     hid_t dsetPhi;          // /phi (time, N, N)
     hid_t dsetPsi;          // /psi (time, N)
-    hid_t dsetPercoll;      // /percoll (time, N)
+    hid_t dsetPercoll;      // /fields/percoll (time, N + 1), at z faces
     hid_t dsetFaceVelocity; // /face_velocity (time, N, N + 1)
     hid_t dsetFaceFlux;     // /face_flux (time, N, N + 1)
     hsize_t N;              // Grid Size

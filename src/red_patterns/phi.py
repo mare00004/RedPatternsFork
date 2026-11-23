@@ -284,10 +284,10 @@ def phi_linear_full_ridge(
 
     This initial phi should be the equilibrium state of the ``LINEAR_FULL`` gradient
 
-    The CUDA implementation uses cell centers and stores the physical Percoll
-    density from ``1115`` to ``1085`` g/L along the flipped z axis. This
-    generator evaluates the corresponding neutral-buoyancy density, shifts it
-    by ``rho_center``, and places each column in the nearest exported rho bin.
+    CUDA evaluates the physical Percoll density at faces, from ``1115`` to
+    ``1085`` g/L along the flipped z axis. This generator evaluates the same
+    linear profile at cell centers, shifts it by ``rho_center``, and places
+    each column in the nearest exported rho bin.
     """
     N_rho, N_z = rho.shape[0], z.shape[0]
     if N_z == 0:

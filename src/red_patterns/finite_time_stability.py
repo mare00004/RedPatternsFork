@@ -59,8 +59,8 @@ def analyze_adaptive(prepared, mode_min, mode_max, *, min_samples=8, log_toleran
     sweeps have a perturbed/unperturbed pair, so their response is one-sided.
     A constant epsilon normalization changes amplitudes but not log slopes.
     Mode zero is retained for inspection but excluded from growth summaries.
-    Empirical mode uses RMS window residuals and includes all finite slopes,
-    preserving strict quality flags in the modal table.
+    Empirical mode uses residual standard deviation sqrt(SSE/(n-2)) to choose
+    windows and includes all finite slopes, preserving strict quality flags.
     """
     time = prepared["time"]
     n = prepared["raw"].shape[1]
@@ -94,6 +94,9 @@ def analyze_adaptive(prepared, mode_min, mode_max, *, min_samples=8, log_toleran
             rms_log_residual=float(np.sqrt(np.mean((
                 np.log(np.abs(coefficients[:count, index])) - fit.log_fitted
             )**2))) if fit else np.nan,
+            residual_std_log=float(np.sqrt(np.sum((
+                np.log(np.abs(coefficients[:count, index])) - fit.log_fitted
+            )**2) / (count - 2))) if fit else np.nan,
             fit_policy="empirical" if empirical else "strict",
             status=fit.status if fit else early["reason"],
             window_reason=early["reason"],
@@ -132,7 +135,7 @@ def analyze_adaptive(prepared, mode_min, mode_max, *, min_samples=8, log_toleran
         saved_start_s=float(time[0]), saved_end_s=float(time[-1]), saved_samples=len(time),
         min_fit_samples=int(min_samples), log_tolerance=float(log_tolerance),
         fit_policy="empirical" if empirical else "strict",
-        window_residual_metric="rms" if empirical else "maximum_absolute",
+        window_residual_metric="residual_standard_deviation" if empirical else "maximum_absolute",
         mode_min=int(mode_min), mode_max=int(mode_max),
         fastest_mode=int(fastest["mode"]) if fastest is not None else np.nan,
         fastest_wavelength_cm=float(fastest["wavelength_cm"]) if fastest is not None else np.nan,

@@ -492,13 +492,13 @@ int ts_create(
         writeStrAttr(w->dsetPsi, "coordinates", "time z");
     }
 
-    /* /fields/percoll -> extendable along T (T, N) of float64 */
+    /* /fields/percoll -> extendable along T (T, N + 1) of float64 */
     if (BITMAP_CONTAINS(cfg->run.store, PERCOLL)) {
-        w->dsetPercoll = createExtendableF64Dataset(g_fields, "percoll", 2, (hsize_t[]){ 0, N }, (hsize_t[]){ H5S_UNLIMITED, N }, (hsize_t[]){ 1, N });
+        w->dsetPercoll = createExtendableF64Dataset(g_fields, "percoll", 2, (hsize_t[]){ 0, N + 1 }, (hsize_t[]){ H5S_UNLIMITED, N + 1 }, (hsize_t[]){ 1, N + 1 });
         writeStrAttr(w->dsetPercoll, "long_name", "physical Percoll density p(z, t)");
         writeStrAttr(w->dsetPercoll, "definition", "percoll = p_fluid");
         writeStrAttr(w->dsetPercoll, "units", "g/L");
-        writeStrAttr(w->dsetPercoll, "coordinates", "time z");
+        writeStrAttr(w->dsetPercoll, "coordinates", "time z_face");
     }
 
     if (BITMAP_CONTAINS(cfg->run.store, FACE_VELOCITY)) {
@@ -595,17 +595,17 @@ int ts_append(
     }
 
     if (BITMAP_CONTAINS(store, PERCOLL)) {
-        // Append one percoll N array
-        hsize_t newSize[2] = { w->t + 1, N };
+        // Append one percoll N + 1 face array
+        hsize_t newSize[2] = { w->t + 1, N + 1 };
         if (H5Dset_extent(w->dsetPercoll, newSize) < 0)
             return -1;
 
         hid_t fspace = H5Dget_space(w->dsetPercoll);
         hsize_t start[2] = { w->t, 0 };
-        hsize_t count[2] = { 1, N };
+        hsize_t count[2] = { 1, N + 1 };
         H5Sselect_hyperslab(fspace, H5S_SELECT_SET, start, NULL, count, NULL);
 
-        hsize_t mdims[2] = { 1, N };
+        hsize_t mdims[2] = { 1, N + 1 };
         hid_t mspace = H5Screate_simple(2, mdims, NULL);
 
         if (H5Dwrite(w->dsetPercoll, H5T_NATIVE_DOUBLE, mspace, fspace, H5P_DEFAULT, p)) {

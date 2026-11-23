@@ -119,7 +119,35 @@ def test_empirical_noisy_log_slopes_match_regression_without_quality_rejection(r
     assert row["included_in_summary"]
     assert result["summary"]["max_growth_s_inv"] == pytest.approx(expected, abs=1e-12)
     assert result["summary"]["fit_policy"] == "empirical"
-    assert row["rms_log_residual"] < 0.25
+    assert row["residual_std_log"] < 0.25
+    assert result["summary"]["window_residual_metric"] == "residual_standard_deviation"
+
+
+@pytest.mark.parametrize("samples", [8, 32])
+def test_empirical_threshold_uses_residual_spread_corrected_for_two_parameters(samples):
+    p, e = demo_pair()
+    data = prepare_pair(p, e)
+    data = dict(data, time=data["time"][:samples], raw=data["raw"][:samples],
+                difference=data["difference"][:samples].copy())
+    # This pattern is orthogonal to both a constant and a linear time trend.
+    # Scale it to a known residual variance after fitting those two parameters.
+    spread = 0.2
+    residual = np.tile([-1., 1., 1., -1.], samples // 4) * spread * np.sqrt((samples - 2) / samples)
+    data["difference"][:, 5] = 1e-6 * np.exp(0.03 * data["time"] + residual)
+    result = analyze_adaptive(data, 5, 5, min_samples=samples, empirical=True,
+                              log_tolerance=spread * 1.001)
+    row = result["table"].iloc[0]
+    assert row["residual_std_log"] == pytest.approx(spread)
+    assert row["growth_s_inv"] == pytest.approx(0.03)
+    assert row["fit_samples"] == samples
+
+    # Raw RMS is smaller and would wrongly pass this slightly tighter threshold.
+    tighter = spread * 0.999
+    assert row["rms_log_residual"] < tighter
+    rejected = analyze_adaptive(data, 5, 5, min_samples=samples, empirical=True,
+                                log_tolerance=tighter)
+    assert rejected["fits"] == [None]
+    assert "standard deviation" in rejected["table"].iloc[0]["window_reason"]
 
 
 @pytest.mark.parametrize("bad_value", [0., -1e-6])

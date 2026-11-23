@@ -2,7 +2,7 @@
 #include "parameters.h"
 #include "sim_types.h"
 
-// Percoll density gradient
+// Physical Percoll density on N + 1 finite-volume faces, z_f = f * DZ.
 #define gradL 0.06                            // [m] tube length
 #define zShift ((d_cfg.run.sysL - gradL) / 2) // gradient spatial center
 
@@ -58,12 +58,12 @@ __device__ __forceinline__ double piecewise_func(double x) {
 
 __global__ void CuKernelGradLinear(double *p) {
     const std::size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= d_cfg.run.N) {
+    if (idx > d_cfg.run.N) {
         return;
     }
 
     const double dz = d_cfg.run.DZ;
-    const double z = ((double)idx + 0.5) * dz;
+    const double z = (double)idx * dz;
     // Store the physical Percoll density p = P0 + Q. The flipped z axis runs
     // upward, so the physical density decreases with z.
     p[idx] = P0 - piecewise_func(z);
@@ -75,12 +75,12 @@ __global__ void CuKernelGradLinear(double *p) {
 
 __global__ void CuKernelGradLinearFull(double *p) {
     const std::size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= d_cfg.run.N) {
+    if (idx > d_cfg.run.N) {
         return;
     }
 
     const double dz = d_cfg.run.DZ;
-    const double z = ((double)idx + 0.5) * dz;
+    const double z = (double)idx * dz;
     p[idx] = P0 - p_func(z - d_cfg.run.wingL);
 }
 
@@ -90,7 +90,7 @@ __global__ void CuKernelGradLinearFull(double *p) {
 
 __global__ void CuKernelGradZero(double *p) {
     const std::size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= d_cfg.run.N) {
+    if (idx > d_cfg.run.N) {
         return;
     }
 
@@ -110,9 +110,8 @@ __global__ void CuKernelGradZero(double *p) {
 #define mu_2 0.6
 #define delta_2 1.5205
 
-__device__ __forceinline__ double sigmoid_value_at_index(int i, int N, double t) {
-    // double z = d_cfg.run.DZ * double(i);
-    double z = (d_cfg.run.sysL / ((double)N - 1.0)) * double(i);
+__device__ __forceinline__ double sigmoid_value_at_face(int i, double t) {
+    double z = d_cfg.run.DZ * double(i);
     double mu = mu_1 * t + mu_2;
 
     double chi = (z - z_0) / lambda;
@@ -134,14 +133,14 @@ __device__ __forceinline__ double sigmoid_value_at_index(int i, int N, double t)
 
 __global__ void CuKernelGradSigmoid(double *p, double t) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    int N = d_cfg.run.N;
+    int N = d_cfg.run.N + 1; // number of faces, including both endpoints
     if (i >= N) {
         return;
     }
 
-    p[i] = sigmoid_value_at_index(i, N, t);
+    p[i] = sigmoid_value_at_face(i, t);
 
-    const double dz = d_cfg.run.sysL / ((double)N - 1.0);
+    const double dz = d_cfg.run.DZ;
     int wingL = int((d_cfg.run.wingL / dz) + 0.5);
     if (wingL < 1) {
         wingL = 1;
@@ -153,10 +152,10 @@ __global__ void CuKernelGradSigmoid(double *p, double t) {
     const int x1_idx = (wingL > 12) ? 12 : wingL - 1;
     const double x1 = double(x1_idx);
     const double x2 = double(wingL);
-    const double r3 = sigmoid_value_at_index(wingL, N, t) - sigmoid_value_at_index(wingL - 1, N, t);
-    const double r2 = sigmoid_value_at_index(wingL, N, t);
+    const double r3 = sigmoid_value_at_face(wingL, t) - sigmoid_value_at_face(wingL - 1, t);
+    const double r2 = sigmoid_value_at_face(wingL, t);
     double r1 = r2 - 50.0;
-    const double x1_value = sigmoid_value_at_index(x1_idx, N, t);
+    const double x1_value = sigmoid_value_at_face(x1_idx, t);
     if (x1_value < r1) {
         r1 = x1_value;
     }

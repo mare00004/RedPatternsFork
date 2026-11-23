@@ -67,6 +67,67 @@ def solver(tmp_path):
     return run
 
 
+@pytest.mark.parametrize("n", [32, 512])
+@pytest.mark.parametrize("gradient", ["zero", "linear", "linear-full", "sigmoid"])
+def test_percoll_is_evaluated_stored_and_used_at_faces(solver, n, gradient):
+    # N=512 needs a second gradient block to initialize the final face.
+    result, out = solver(
+        phi=np.full((n, n), 0.02 / n), N=n, gradient=gradient,
+        DT=0.0001, store=("percoll", "face-velocity", "face-flux"),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    with h5py.File(out / "run.h5") as handle:
+        dataset = handle["fields/percoll"]
+        p = dataset[:]
+        z = handle["coords/z_face"][:]
+        time = handle["time"][:]
+        assert p.shape == (time.size, n + 1)
+        assert dataset.attrs["coordinates"].decode() == "time z_face"
+        assert dataset.attrs["definition"].decode() == "percoll = p_fluid"
+        assert handle["coords/z"].shape == (n,)
+        np.testing.assert_allclose(z, np.arange(n + 1) * (0.07 / n))
+        assert np.isfinite(p).all()
+        np.testing.assert_allclose(p + p[:, ::-1], 2200.0, atol=1e-11, rtol=0)
+
+        if gradient == "zero":
+            np.testing.assert_array_equal(p, 1100.0)
+        elif gradient == "linear-full":
+            expected = 1115.0 - 30.0 * z / 0.07
+            np.testing.assert_allclose(p, np.broadcast_to(expected, p.shape), atol=1e-12, rtol=0)
+        elif gradient == "linear":
+            slope = 30.0 / 0.07
+            a = (slope * 0.06 / 2 - 30.0 - slope * (0.002 - 0.005)) / (0.002 - 0.005)**2
+            def wing(x):
+                return a * (x - 0.005)**2 + slope * (x - 0.005) - slope * 0.06 / 2
+            q = np.piecewise(z, [z <= 0.002, (z > 0.002) & (z <= 0.005),
+                                 (z > 0.005) & (z < 0.065),
+                                 (z >= 0.065) & (z < 0.068), z >= 0.068],
+                             [-30.0, wing, lambda x: slope * (x - 0.035),
+                              lambda x: -wing(0.07 - x), 30.0])
+            np.testing.assert_allclose(p, np.broadcast_to(1100.0 - q, p.shape), atol=1e-12, rtol=0)
+        else:
+            # Compare the nonlinear interior against its analytic value at z_f.
+            interior = (z > 0.008) & (z < 0.062)
+            chi = (z[interior] - 0.035) / 0.0338
+            mu = 1.1012e-3 * time[:, None] + 0.6
+            expected = 1100.0 - (3.1773e-4 * time[:, None]**1.5205 * chi
+                                 / (1 - abs(chi)**mu)**(1 / mu))
+            np.testing.assert_allclose(p[:, interior], expected, atol=1e-12, rtol=0)
+            assert not np.array_equal(p[0], p[-1])
+
+        alpha = handle["config/model"].attrs["alpha"]
+        rho = handle["coords/rho"][:]
+        velocity = handle["fields/face_velocity"][:]
+        expected_velocity = -alpha * (rho[None, :, None] - p[:, None, 1:-1])
+        np.testing.assert_allclose(velocity[:, :, 1:-1], expected_velocity, atol=1e-17, rtol=1e-12)
+        np.testing.assert_array_equal(velocity[:, :, [0, -1]], 0)
+        phi = handle["fields/phi"][:]
+        expected_flux = expected_velocity * np.where(expected_velocity > 0, phi[:, :, :-1], phi[:, :, 1:])
+        flux = handle["fields/face_flux"][:]
+        np.testing.assert_allclose(flux[:, :, 1:-1], expected_flux, atol=1e-20, rtol=1e-12)
+        np.testing.assert_array_equal(flux[:, :, [0, -1]], 0)
+
+
 def test_convolution_covers_last_coarse_cell(solver):
     result, out = solver(kernel=np.zeros(31))
     assert result.returncode == 0, result.stdout + result.stderr

@@ -181,8 +181,7 @@ int runSim(SimConfig &cfg) {
     // FIX: Remove
     // std::vector<double> h_J(N * N);
     // std::vector<double> h_dJ(N * N);
-    // std::vector<double> h_gradWing(N);
-    std::vector<double> h_p(numZCells);
+    std::vector<double> h_p(numZFaces);
     std::vector<double> h_faceVelocity;
     std::vector<double> h_faceFlux;
     if (BITMAP_CONTAINS(cfg.run.store, FACE_VELOCITY)) {
@@ -194,7 +193,7 @@ int runSim(SimConfig &cfg) {
 
     printf("Allocating device memory...\n");
     double *d_R = nullptr, *d_phi = nullptr, *d_F = nullptr, *d_intKernel = nullptr, *d_I = nullptr, *d_psi = nullptr, *d_psiIntp = nullptr,
-           *d_IIntp = nullptr, *d_p = nullptr, *d_gradWing = nullptr, *d_b = nullptr, *d_c = nullptr, *d_d = nullptr, *d_Iface = nullptr,
+           *d_IIntp = nullptr, *d_p = nullptr, *d_b = nullptr, *d_c = nullptr, *d_d = nullptr, *d_Iface = nullptr,
            *d_faceVelocity = nullptr;
 
     cudaEvent_t startEvent = nullptr;
@@ -219,7 +218,6 @@ int runSim(SimConfig &cfg) {
         cudaFree(d_Iface);
         cudaFree(d_faceVelocity);
         cudaFree(d_p);
-        cudaFree(d_gradWing);
         cudaFree(d_invalidStep);
 
         if (cfg.model.modelType == CONV) {
@@ -247,8 +245,7 @@ int runSim(SimConfig &cfg) {
         checkCuda(cudaMalloc(&d_psi, TO_BYTES(numPsiPoints)));
         checkCuda(cudaMalloc(&d_I, TO_BYTES(numPsiPoints)));
         checkCuda(cudaMalloc(&d_F, TO_BYTES(numFluxPoints)));
-        checkCuda(cudaMalloc(&d_p, TO_BYTES(numZCells)));
-        checkCuda(cudaMalloc(&d_gradWing, TO_BYTES(numZCells)));
+        checkCuda(cudaMalloc(&d_p, TO_BYTES(numZFaces)));
         checkCuda(cudaMalloc(&d_Iface, TO_BYTES(numZFaces)));
         if (BITMAP_CONTAINS(cfg.run.store, FACE_VELOCITY)) {
             checkCuda(cudaMalloc(&d_faceVelocity, TO_BYTES(numFluxPoints)));
@@ -297,8 +294,7 @@ int runSim(SimConfig &cfg) {
         checkCuda(cudaMemcpy(d_phi, h_phi.data(), TO_BYTES(numPhiPoints), cudaMemcpyHostToDevice));
         checkCuda(cudaMemset(d_I, 0, TO_BYTES(numZCells)));
         checkCuda(cudaMemset(d_psi, 0, TO_BYTES(numPsiPoints)));
-        checkCuda(cudaMemset(d_p, 0, TO_BYTES(numZCells)));
-        checkCuda(cudaMemset(d_gradWing, 0, TO_BYTES(numZCells)));
+        checkCuda(cudaMemset(d_p, 0, TO_BYTES(numZFaces)));
 
         if (cfg.model.modelType == CONV) {
             checkCuda(cudaMemcpy(d_intKernel, h_intKernel.data(), TO_BYTES(numKernelPoints), cudaMemcpyHostToDevice));
@@ -415,16 +411,16 @@ int runSim(SimConfig &cfg) {
             }
 
             if (cfg.model.gradientType == LINEAR) {
-                CuKernelGradLinear<<<cell_grid_dim, cell_block_dim>>>(d_p);
+                CuKernelGradLinear<<<face_grid_dim, face_block_dim>>>(d_p);
                 checkCuda(cudaGetLastError());
             } else if (cfg.model.gradientType == SIGMOID) {
-                CuKernelGradSigmoid<<<cell_grid_dim, cell_block_dim>>>(d_p, t);
+                CuKernelGradSigmoid<<<face_grid_dim, face_block_dim>>>(d_p, t);
                 checkCuda(cudaGetLastError());
             } else if (cfg.model.gradientType == ZERO) {
-                CuKernelGradZero<<<cell_grid_dim, cell_block_dim>>>(d_p);
+                CuKernelGradZero<<<face_grid_dim, face_block_dim>>>(d_p);
                 checkCuda(cudaGetLastError());
             } else if (cfg.model.gradientType == LINEAR_FULL) {
-                CuKernelGradLinearFull<<<cell_grid_dim, cell_block_dim>>>(d_p);
+                CuKernelGradLinearFull<<<face_grid_dim, face_block_dim>>>(d_p);
                 checkCuda(cudaGetLastError());
             } else {
                 printf("This branch should never be reached!");
@@ -442,7 +438,6 @@ int runSim(SimConfig &cfg) {
                 d_p,
                 d_R,
                 d_Iface,
-                d_gradWing,
                 d_faceVelocity);
             checkCuda(cudaGetLastError());
 
@@ -478,7 +473,7 @@ int runSim(SimConfig &cfg) {
             if ((i == 0) || (i == NT) || (t - lastSave >= storeTime)) {
                 checkCuda(cudaMemcpy(h_phi.data(), d_phi, TO_BYTES(numPhiPoints), cudaMemcpyDeviceToHost));
                 checkCuda(cudaMemcpy(h_psi.data(), d_psi, TO_BYTES(numZCells), cudaMemcpyDeviceToHost));
-                checkCuda(cudaMemcpy(h_p.data(), d_p, TO_BYTES(numZCells), cudaMemcpyDeviceToHost));
+                checkCuda(cudaMemcpy(h_p.data(), d_p, TO_BYTES(numZFaces), cudaMemcpyDeviceToHost));
                 if (BITMAP_CONTAINS(cfg.run.store, FACE_VELOCITY)) {
                     checkCuda(cudaMemcpy(h_faceVelocity.data(), d_faceVelocity, TO_BYTES(numFluxPoints), cudaMemcpyDeviceToHost));
                 }
