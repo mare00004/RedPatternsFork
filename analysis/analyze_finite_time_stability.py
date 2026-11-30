@@ -34,7 +34,7 @@ def _():
         profile**. It measures how spatial cosine components of the concentration
         difference change over time, then compares those trends across ν and μ.
 
-        1. **Load a sweep** containing `runs.jsonl` and `results/`.
+        1. **Select a sweep directory** containing `runs.jsonl` and `results/`, or a saved ridge-growth Parquet file.
         2. **Choose the cosine modes and fit settings.** Each mode gets a straight
            line fitted to its early log-amplitude trace.
         3. **Click a heatmap cell**, then inspect the rates for that run and the
@@ -105,25 +105,36 @@ def _():
 
 @app.cell
 def _():
-    directory = mo.ui.text(value=os.getenv("RP_SWEEP", ""), label="Paired Taylor sweep directory or ridge-growth Parquet file", full_width=True)
+    _preset = os.getenv("RP_SWEEP")
+    _path = Path(_preset).expanduser() if _preset else None
+    source_picker = mo.ui.file_browser(
+        initial_path=_path.parent if _path else Path.cwd(),
+        value=_path,
+        selection_mode="all",
+        filetypes=[".parquet"],
+        multiple=False,
+        restrict_navigation=False,
+        label="Paired Taylor sweep directory or ridge-growth Parquet file",
+    )
     refresh = mo.ui.run_button(label="Refresh saved results")
-    demo = mo.ui.checkbox(value=mo.app_meta().mode == "script" and not os.getenv("RP_SWEEP"), label="Synthetic validation sweep")
-    mo.vstack([directory, mo.hstack([refresh, demo])])
-    return demo, directory, refresh
+    demo = mo.ui.checkbox(value=mo.app_meta().mode == "script" and not _preset, label="Synthetic validation sweep")
+    mo.vstack([source_picker, mo.hstack([refresh, demo])])
+    return demo, refresh, source_picker
 
 
 @app.cell
-def _(demo, directory, refresh):
+def _(demo, refresh, source_picker):
     refresh.value
+    _path = Path(source_picker.value[0].path) if source_picker.value else None
     runs, saved, examples = None, None, {}
     if demo.value:
         pairs, examples = demo_sweep()
-    elif directory.value and Path(directory.value).is_file():
-        saved = pd.read_parquet(directory.value)
+    elif _path is not None and _path.is_file():
+        saved = pd.read_parquet(_path)
         mo.stop("growth_s_inv" not in saved, mo.md("Select a ridge-growth Parquet table."))
         pairs = saved.drop_duplicates("run_id").to_dict("records")
     else:
-        runs = read_condor_sweep(directory.value) if directory.value else None
+        runs = read_condor_sweep(_path) if _path is not None else None
         pairs = match_ridges(runs) if runs is not None else []
     _availability = pd.DataFrame(pairs).drop(columns=["run_spec"], errors="ignore")
     mo.vstack([mo.md(f"Found **{len(pairs)} pairs**."),
