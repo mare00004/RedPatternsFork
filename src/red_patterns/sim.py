@@ -7,6 +7,7 @@ import math
 import re
 import shlex
 import subprocess
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -365,14 +366,23 @@ def run_local(simulation, directory, *, binary=None, run_id="local"):
     return launch(inputs, binary=binary, output=directory)
 
 
-def write_sweep(directory, experiments):
+def sweep_specifications(experiments: Mapping[str, Simulation]) -> list[RunPayload]:
+    """Validate named simulations in queue order for preview or export."""
+    if not isinstance(experiments, Mapping):
+        raise TypeError("Define experiments as a dictionary of run IDs to simulations.")
     specifications = []
     for run_id, simulation in experiments.items():
         if not isinstance(run_id, str) or not re.fullmatch(
             r"[A-Za-z0-9_-][A-Za-z0-9_.+-]*", run_id
         ):
             raise ValueError(f"Invalid HTCondor run ID {run_id!r}")
+        if not isinstance(simulation, Simulation):
+            raise TypeError(f"Expected a sim.Simulation for run {run_id!r}.")
         specifications.append(simulation.specification(run_id))
     if not specifications:
         raise ValueError("Define at least one simulation.")
-    return write_sweep_export(directory, specifications)
+    return specifications
+
+
+def write_sweep(directory, experiments):
+    return write_sweep_export(directory, sweep_specifications(experiments))

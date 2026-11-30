@@ -6,7 +6,7 @@ Run `uv sync --locked` from the repository root. Launch a notebook with
 | Notebook                           | Inputs and measurements                                                                                                                                                      |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workbench.py`                     | Configure and launch a simulation, then use the full single-run analysis with a saved-time slider and optional calibrated RBC colors for ψ.                                                      |
-| `gen-params.py`                    | Define named experiments with Python loops and `dataclasses.replace`. Preview and export model-comparison or seeded ridge sweeps.                                            |
+| `gen-params.py`                    | Edit a Python sweep definition, preview every validated run parameter, and export a Condor sweep directory. |
 | `analyze_single_run.py`            | Inspect linked fields, peaks on the raw profile, neighboring gaps, DCT and FFT spectra, wavelength traces, log-amplitude fits and both conservation diagnostics.             |
 | `compare_simulations.py`           | Compare two complete marginal fields on identical grids and saved times.                                                                                                     |
 | `analyze_sweep.py`                 | Open a Condor directory or a result Parquet table. Filter observations, choose axes, color and tooltips, and inspect the runs or pairs in a cell.                            |
@@ -19,6 +19,15 @@ and calculations use float64. Density is measured in kg/m³ (numerically equal
 to g/L), height in metres and time in seconds.
 
 ## Define experiments
+
+Open `uv run marimo edit analysis/gen-params.py` and paste your definition into
+the sweep editor. Assign a dictionary of run IDs and `sim.Simulation` objects
+to `experiments`. The editor provides `sim`, NumPy as `np`, and
+`dataclasses.replace`. The starting example pairs a reference and a perturbed
+ridge at each of 225 Taylor parameter points. Choose **Preview sweep** to check
+the expanded runs, then set the directory and select **Export** to write
+`runs.jsonl` and `run_ids.txt`. For a standalone Python script, use
+`sim.write_sweep` directly.
 
 ```python
 from dataclasses import replace
