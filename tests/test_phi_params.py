@@ -237,7 +237,7 @@ class PhiComputeTests(unittest.TestCase):
         np.testing.assert_allclose(result.phi_values[:, : field.wing_z], 0.0)
         np.testing.assert_allclose(result.phi_values[:, field.N - field.wing_z :], 0.0)
         self.assertAlmostEqual(
-            result.phi_values.sum(axis=0)[active].mean(), field.psi_avg
+            (result.rho[1] - result.rho[0]) * result.phi_values.sum(axis=0)[active].mean(), field.psi_avg
         )
 
     def test_single_mode_zero_is_accepted(self):
@@ -258,7 +258,7 @@ class PhiComputeTests(unittest.TestCase):
         np.testing.assert_array_equal(np.argmax(active_phi, axis=0), expected_indices)
         np.testing.assert_allclose(result.phi_values[:, : field.wing_z], 0.0)
         np.testing.assert_allclose(result.phi_values[:, field.N - field.wing_z :], 0.0)
-        self.assertAlmostEqual(result.phi_values.sum(axis=0)[active].mean(), field.psi_avg)
+        self.assertAlmostEqual((result.rho[1] - result.rho[0]) * result.phi_values.sum(axis=0)[active].mean(), field.psi_avg)
 
 
 class PhiSweepRowsTests(unittest.TestCase):

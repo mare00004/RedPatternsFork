@@ -55,6 +55,9 @@ void setCommonArguments(CommonCLIArguments *args, SimConfig *cfg) {
     if (args->store->count > 0) {
         for (int i = 0; i < args->store->count; i++) {
             char const *str = args->store->sval[i];
+            if (strcmp(str, "none") == 0) {
+                cfg->run.store = 0;
+            }
             if (strcmp(str, "phi") == 0) {
                 BITMAP_ADD(cfg->run.store, PHI);
             }
@@ -97,9 +100,9 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
     struct arg_str *cli_store = arg_strn(
         "s",
         "store",
-        "phi|psi|percoll|face-velocity|face-flux",
+        "none|phi|psi|percoll|face-velocity|face-flux",
         0,
-        NUM_STORE_TYPES,
+        NUM_STORE_TYPES + 1,
         "Arrays to store in HDF5 output file");
 
     CommonCLIArguments commonArgs = {

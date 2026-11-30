@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Literal, TypeAlias
 import numpy as np
 from numpy.typing import NDArray
+from .formats import require_version
 import h5py
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
@@ -189,6 +190,14 @@ class RunData:
     phi: Array3F | None
     psi: Array2F | None
 
+    fields: tuple[str, ...] = ()
+    run_spec: str | None = None
+
+    def read_diagnostics(self):
+        with h5py.File(self.path, "r") as f:
+            return {name: np.asarray(f["diagnostics"][name], dtype=np.float64)
+                    for name in ("rbc_volume_per_area", "rbc_mass_per_area")}
+
     @property
     def n_saved(self) -> int:
         """Returns the total number of time steps."""
@@ -202,35 +211,57 @@ class RunData:
         if self.phi is None:
             with h5py.File(os.fspath(self.path), "r") as f:
                 ds = _get_dataset(f, "fields/phi")
-                self.phi = np.asarray(ds[...], dtype=np.float32)
+                self.phi = np.asarray(ds[...], dtype=np.float64)
         assert self.phi is not None
         return self.phi
 
     def load_psi(self) -> Array2F:
         if self.psi is None:
             with h5py.File(os.fspath(self.path), "r") as f:
-                ds = _get_dataset(f, "fields/psi")
-                self.psi = np.asarray(ds[...], dtype=np.float32)
+                if "psi" in self.fields:
+                    self.psi = np.asarray(f["fields/psi"], dtype=np.float64)
+                elif "phi" in self.fields:
+                    dr = self.rho[1] - self.rho[0]
+                    psi = np.empty((self.n_saved, self.z.size), dtype=np.float64)
+                    for i, frame in enumerate(f["fields/phi"]):
+                        psi[i] = dr * frame.sum(axis=0, dtype=np.float64)
+                    self.psi = psi
+                else:
+                    raise KeyError("Neither psi nor phi was saved")
         assert self.psi is not None
         return self.psi
+
+    def field_frame(self, name, i):
+        with h5py.File(self.path, "r") as f:
+            return np.asarray(f["fields"][name][i], dtype=np.float64)
+
+    @property
+    def z_face(self):
+        with h5py.File(self.path, "r") as f:
+            return np.asarray(f["coords/z_face"], dtype=np.float64)
 
     def phi_frame(self, i: int) -> Array2F:
         if self.phi is not None:
             return self.phi[i]  # pyright: ignore[reportAny]
-        with h5py.File(os.fspath(self.path), "r") as f:
-            ds = _get_dataset(f, "fields/phi")
-            return np.asarray(ds[i], dtype=np.float32)
+        return self.field_frame("phi", i)
 
     def psi_frame(self, i: int) -> Array1F:
         if self.psi is not None:
             return self.psi[i]  # pyright: ignore[reportAny]
         with h5py.File(os.fspath(self.path), "r") as f:
-            ds = _get_dataset(f, "fields/psi")
-            return np.asarray(ds[i], dtype=np.float32)
+            if "psi" in self.fields:
+                return np.asarray(f["fields/psi"][i], dtype=np.float64)
+            if "phi" in self.fields:
+                phi = np.asarray(f["fields/phi"][i], dtype=np.float64)
+                return (self.rho[1] - self.rho[0]) * phi.sum(axis=0)
+            raise KeyError("Neither psi nor phi was saved")
 
     @classmethod
     def from_h5(cls, path: str | Path, load_fields: bool = False) -> "RunData":
         with h5py.File(os.fspath(path), "r") as f:
+            require_version(f)
+            fields = tuple(f["fields"])
+            run_spec = f["run_spec"].asstr()[()] if "run_spec" in f else None
             root = _attrs_to_dict(f)
             run_attrs = _attrs_to_dict(f["config/run"])
             model_attrs = _attrs_to_dict(f["config/model"])
@@ -260,7 +291,7 @@ class RunData:
                 DT=float(run_attrs["DT"]),
                 DZ=float(run_attrs["DZ"]),
                 sysL=float(run_attrs["sysL"]),
-                storeTime=int(run_attrs["storeTime"]),
+                storeTime=float(run_attrs["storeTime"]),
             )
 
             model = ModelParamsData(
@@ -293,23 +324,23 @@ class RunData:
                 created=str(root["created"]),
             )
 
-            time = np.asarray(_get_dataset(f, "time")[...], dtype=np.float32)
-            rho = np.asarray(_get_dataset(f, "coords/rho")[...], dtype=np.float32)
-            z = np.asarray(_get_dataset(f, "coords/z")[...], dtype=np.float32)
+            time = np.asarray(_get_dataset(f, "time")[...], dtype=np.float64)
+            rho = np.asarray(_get_dataset(f, "coords/rho")[...], dtype=np.float64)
+            z = np.asarray(_get_dataset(f, "coords/z")[...], dtype=np.float64)
 
             phi = (
-                np.asarray(_get_dataset(f, "fields/phi")[...], dtype=np.float32)
-                if load_fields
+                np.asarray(_get_dataset(f, "fields/phi")[...], dtype=np.float64)
+                if load_fields and "phi" in fields
                 else None
             )
             psi = (
-                np.asarray(_get_dataset(f, "fields/psi")[...], dtype=np.float32)
-                if load_fields
+                np.asarray(_get_dataset(f, "fields/psi")[...], dtype=np.float64)
+                if load_fields and "psi" in fields
                 else None
             )
 
         return cls(
-            path=Path(path),
+            path=Path(path), fields=fields, run_spec=run_spec,
             config=config,
             time=time,
             rho=rho,
@@ -355,9 +386,9 @@ def plot_psi(
         The created Matplotlib figure.
     """
 
-    # Ensure 1D float32 axes.
-    t = np.asarray(run.time, dtype=np.float32)
-    z = np.asarray(run.z, dtype=np.float32)
+    # Ensure 1D float64 axes.
+    t = np.asarray(run.time, dtype=np.float64)
+    z = np.asarray(run.z, dtype=np.float64)
 
     if t.ndim != 1 or z.ndim != 1 or t.shape[0] == 0 or z.shape[0] == 0:
         raise ValueError("Invalid time or z axes.")
@@ -378,11 +409,13 @@ def plot_psi(
 
     if run.psi is not None:
         # Prefer the in-memory field if already loaded.
-        psi = np.asarray(run.psi[t_idx, z_idx], dtype=np.float32)
+        psi = np.asarray(run.psi[t_idx, z_idx], dtype=np.float64)
+    elif "psi" not in run.fields:
+        psi = np.stack([run.psi_frame(i)[z_idx] for i in range(0, nt, t_step)])
     else:
         with h5py.File(os.fspath(run.path), "r") as f:
             psi_ds = _get_dataset(f, "fields/psi")
-            psi = np.asarray(psi_ds[t_idx, z_idx], dtype=np.float32)
+            psi = np.asarray(psi_ds[t_idx, z_idx], dtype=np.float64)
 
     if psi.ndim != 2:
         raise ValueError(f"Expected psi to be 2D (time x z), got shape {psi.shape}.")
@@ -448,9 +481,9 @@ def plot_psi_arrays(
         The created Matplotlib figure.
     """
 
-    t = np.asarray(t, dtype=np.float32)
-    z = 100 * np.asarray(z, dtype=np.float32)  # Convert z from m to cm
-    psi = 100 * np.asarray(psi, dtype=np.float32)  # Convert psi to %
+    t = np.asarray(t, dtype=np.float64)
+    z = 100 * np.asarray(z, dtype=np.float64)  # Convert z from m to cm
+    psi = 100 * np.asarray(psi, dtype=np.float64)  # Convert psi to %
 
     if t.ndim != 1 or z.ndim != 1 or t.shape[0] == 0 or z.shape[0] == 0:
         raise ValueError("Invalid time or z axes.")
@@ -557,6 +590,7 @@ def cli_args_from_run_h5(
     args: list[str] = ["red-patterns"] if include_prog else []
 
     with h5py.File(os.fspath(run_h5), "r") as f:
+        require_version(f)
         run_attrs = _attrs_to_dict(f["config/run"])
         model_attrs = _attrs_to_dict(f["config/model"])
 
@@ -572,7 +606,7 @@ def cli_args_from_run_h5(
             [
                 f"--T={f64(run_attrs['T'])}",
                 f"--DT={f64(run_attrs['DT'])}",
-                f"--storeTime={int(run_attrs['storeTime'])}",
+                f"--storeTime={f64(run_attrs['storeTime'])}",
             ]
         )
 

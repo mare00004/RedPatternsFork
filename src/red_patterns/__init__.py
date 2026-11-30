@@ -8,9 +8,32 @@ from __future__ import annotations
 
 from importlib import import_module
 
-_SUBMODULES = {"runs", "kernel", "phi", "sim", "sweep_jobs", "sweep_catalog", "types", "models"}
+_SUBMODULES = {"measurements", "plots", "tables", "runs", "kernel", "phi", "sim", "sweep_jobs", "sweep_catalog", "types", "models"}
 
 _EXPORTS = {
+    "Simulation": ("sim", "Simulation"),
+    "Grid": ("sim", "Grid"),
+    "Timing": ("sim", "Timing"),
+    "Taylor": ("sim", "Taylor"),
+    "Convolution": ("sim", "Convolution"),
+    "NearestNeighborKernel": ("sim", "NearestNeighborKernel"),
+    "write_inputs": ("sim", "write_inputs"),
+    "cli_args": ("sim", "cli_args"),
+    "write_sweep": ("sim", "write_sweep"),
+    "run_local": ("sim", "run_local"),
+    "read_condor_sweep": ("tables", "read_condor_sweep"),
+    "read_local_runs": ("tables", "read_local_runs"),
+    "summarize_patterns": ("tables", "summarize_patterns"),
+    "compare_runs": ("tables", "compare_runs"),
+    "ridge_growth": ("tables", "ridge_growth"),
+    "find_bands": ("measurements", "find_bands"),
+    "cosine_spectrum": ("measurements", "cosine_spectrum"),
+    "fourier_spectrum": ("measurements", "fourier_spectrum"),
+    "fit_modal_growth": ("measurements", "fit_modal_growth"),
+    "compare_fields": ("measurements", "compare_fields"),
+    "conservation": ("measurements", "conservation"),
+    "band_profile": ("plots", "band_profile"),
+    "sweep_heatmap": ("plots", "sweep_heatmap"),
     "Array1F": ("runs", "Array1F"),
     "Array2F": ("runs", "Array2F"),
     "Array3F": ("runs", "Array3F"),
@@ -101,6 +124,29 @@ _EXPORTS = {
 }
 
 __all__ = [
+    "Simulation",
+    "Grid",
+    "Timing",
+    "Taylor",
+    "Convolution",
+    "NearestNeighborKernel",
+    "write_inputs",
+    "cli_args",
+    "write_sweep",
+    "run_local",
+    "read_condor_sweep",
+    "read_local_runs",
+    "summarize_patterns",
+    "compare_runs",
+    "ridge_growth",
+    "find_bands",
+    "cosine_spectrum",
+    "fourier_spectrum",
+    "fit_modal_growth",
+    "compare_fields",
+    "conservation",
+    "band_profile",
+    "sweep_heatmap",
     "runs",
     "kernel",
     "phi",

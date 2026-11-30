@@ -38,6 +38,7 @@ typedef struct {
     double T;
     double DT;
     double DZ;
+    double DR;
     double L;
     double wingL;
     double sysL;

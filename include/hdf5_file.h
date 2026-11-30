@@ -13,6 +13,10 @@ extern "C" {
 // [T]ime [S]eries Writer
 typedef struct {
     hid_t file;             // .h5 file
+    hid_t dsetVolume;
+    hid_t dsetMass;
+    const double *rho; // Host coordinates owned by runSim for the writer lifetime
+    double dz, dr;
     hid_t dsetTime;         // /time (time, )
     hid_t dsetPhi;          // /phi (time, N, N)
     hid_t dsetPsi;          // /psi (time, N)
@@ -24,7 +28,7 @@ typedef struct {
 } TSWriter;
 
 int loadConvKernelFile(const char *path, double **kernelValues, SimConfig *cfg);
-int loadInitialPhiFile(const char *path, double **phiValues, int expectedN);
+int loadInitialPhiFile(const char *path, double **phiValues, double *rho, const SimConfig *cfg);
 int ts_create(
     TSWriter *w,
     const char *path,

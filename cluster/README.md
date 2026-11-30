@@ -96,5 +96,28 @@ cluster administrators.
 
 ## Notebook Server
 
-For interactive analysis on the cluster, the `marimo.submit`,
-`run-marimo.sh`, and `start-notebook-server.sh` helpers still work as before.
+In a server checkout with the full locked project environment, open the result
+table with the sweep notebook. Bind the server to localhost and use the cluster
+SSH tunnel for browser access.
+
+```sh
+uv run --locked marimo edit analysis/analyze_sweep.py --headless --host 127.0.0.1 --port 8080
+```
+
+## Analyze a partial sweep on the server
+
+Use an image built from this revision. The runtime image includes
+`red-patterns-analyze` and the locked `analysis` dependency group.
+On a server checkout, `uv sync --locked` provides the same command through
+`uv run`. Analysis runs on CPU and processes one run or pair at a time.
+
+```sh
+red-patterns-analyze patterns --sweep /data/model-match --output /data/patterns.parquet
+red-patterns-analyze compare --sweep /data/model-match --reference conv-reference --output /data/ranking.parquet
+red-patterns-analyze ridge-growth --sweep /data/ridge --policy empirical --mode-max 32 --output /data/rates.parquet
+```
+
+Mount the sweep and output paths when running these commands in a container.
+Rerun the same command to refresh missing jobs. Use the same absolute mount
+paths when inspecting the source files from a saved table. The analysis
+notebooks and field conventions are documented in [the analysis guide](../analysis/README.md).

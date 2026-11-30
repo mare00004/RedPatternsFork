@@ -169,6 +169,9 @@ def test_saved_run_loading_preserves_small_perturbations(tmp_path):
                            ("config/run", perturbed["run"]),
                            ("config/model/variant/tayl", perturbed["variant"])):
             f.require_group(key).attrs.update(attrs)
+        f.attrs.update(format_version=2, created=0, git_commit="test", git_describe="test")
+        f["config/run"].attrs.update(N=len(perturbed["z"]), NT=len(values)-1, T=perturbed["time"][-1],
+                                     DZ=np.diff(perturbed["z"])[0], sysL=0.07, storeTime=0.1)
     loaded = read_run(path)
     assert loaded["psi"].dtype == np.float64
     np.testing.assert_array_equal(loaded["psi"], values)

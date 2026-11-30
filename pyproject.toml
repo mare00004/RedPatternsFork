@@ -26,6 +26,9 @@ dependencies = [
     "wigglystuff>=0.5.9",
 ]
 
+[project.scripts]
+red-patterns-analyze = "red_patterns.analyze_cli:main"
+
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
@@ -48,4 +51,11 @@ sweep = [
     "h5py>=3.16.0",
     "numpy>=2.4.5",
     "pydantic>=2.0,<3",
+]
+analysis = [
+    { include-group = "sweep" },
+    "scipy>=1.17.1",
+    "pandas>=3.0.0",
+    "pyarrow>=24.0.0",
+    "matplotlib>=3.10.9",
 ]

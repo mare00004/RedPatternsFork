@@ -23,12 +23,21 @@ def solver(tmp_path):
     binary = Path(executable).resolve()
     assert binary.is_file(), binary
 
-    def run(*, phi=None, kernel=None, kernel_attrs=None, **options):
-        phi_path = tmp_path / "phi.h5"
+    def run(*, phi=None, rho=None, version=2, kernel=None, kernel_attrs=None, **options):
+        directory = tmp_path / f"run-{len(list(tmp_path.iterdir()))}"
+        directory.mkdir()
+        phi_path = directory / "phi.h5"
         with h5py.File(phi_path, "w") as handle:
-            handle.create_dataset(
-                "phi/values", data=np.full((32, 32), 0.02 / 32) if phi is None else phi
-            )
+            n = options.get("N", 32)
+            if rho is None:
+                rho = np.linspace(1085, 1115, n)
+            if version is not None:
+                handle.attrs["format_version"] = version
+            handle["phi/rho"] = rho
+            handle["phi/z"] = (np.arange(n) + 0.5) * (0.07 / n)
+            if phi is None:
+                phi = np.full((n, n), 0.02 / (n * (rho[1] - rho[0])))
+            handle["phi/values"] = phi
         args = {
             "use-taylor": True,
             "N": 32,
@@ -38,11 +47,11 @@ def solver(tmp_path):
             "T": 0.02,
             "DT": 0.01,
             "storeTime": 0.01,
-            "out-dir": tmp_path,
+            "out-dir": directory,
             "phi-file": phi_path,
         }
         if kernel is not None:
-            kernel_path = tmp_path / "kernel.h5"
+            kernel_path = directory / "kernel.h5"
             with h5py.File(kernel_path, "w") as handle:
                 group = handle.create_group("kernel")
                 group.create_dataset("values", data=kernel)
@@ -62,7 +71,7 @@ def solver(tmp_path):
         if sanitizer:
             command = [sanitizer, "--error-exitcode=99", "--print-limit=5", *command]
         result = subprocess.run(command, text=True, capture_output=True, timeout=60)
-        return result, tmp_path
+        return result, directory
 
     return run
 
@@ -133,7 +142,7 @@ def test_convolution_covers_last_coarse_cell(solver):
     assert result.returncode == 0, result.stdout + result.stderr
     with h5py.File(out / "run.h5") as handle:
         assert handle["config/model/variant/conv"].attrs["M"] == 32 * 256
-        np.testing.assert_allclose(handle["fields/phi"][:], 0.02 / 32)
+        np.testing.assert_allclose(handle["fields/phi"][:], 0.02 / (32 * (30 / 31)))
 
 
 def test_cuda_launch_failure_marks_run_failed(solver):
@@ -169,7 +178,7 @@ def test_final_snapshot_and_diagnostics_match_final_state(solver, duration, step
         assert handle["config/run"].attrs["NT"] == steps
         saved_phi = handle["fields/phi"][:]
         assert not np.array_equal(saved_phi[-1], saved_phi[0])
-        np.testing.assert_allclose(handle["fields/psi"][:], saved_phi.sum(axis=1))
+        np.testing.assert_allclose(handle["fields/psi"][:], saved_phi.sum(axis=1) * (30 / 31))
         # No cells upstream of the spike are populated. Its source-cell mass
         # decays by a known factor per Euler step, including a partial last step.
         velocity = handle["fields/face_velocity"][0]
@@ -325,3 +334,68 @@ def test_jacobian_replica_matches_cuda_flux_update_and_derivative(solver, forced
               for rhs, eps in zip(saved_rhs[1:], [1e-5, 1e-7])]
     assert errors[1] < errors[0]/50
     assert errors[1] < 1e-4
+
+
+@pytest.mark.parametrize("kernel", [None, np.zeros(3)])
+@pytest.mark.parametrize("n", [32, 64])
+def test_physical_axes_and_conservation_for_every_storage_policy(solver, n, kernel):
+    rho = np.linspace(1090, 1118, n)
+    expected = None
+    for fields in (("phi", "psi"), ("psi",), ()):
+        result, out = solver(rho=rho, N=n, gradient="linear-full", kernel=kernel,
+                             kernel_attrs={"DZ": 0.07/n, "spacing": 0.07/n, "subDiv": 1},
+                             store=("none", *fields))
+        assert result.returncode == 0, result.stderr
+        with h5py.File(out / "run.h5") as f:
+            np.testing.assert_array_equal(f["coords/rho"], rho)
+            assert set(f["fields"]) == set(fields)
+            assert f.attrs["format_version"] == 2
+            dz, dr = 0.07/n, rho[1]-rho[0]
+            if "phi" in fields:
+                phi = f["fields/phi"][:]
+                psi = dr * phi.sum(axis=1)
+                np.testing.assert_allclose(f["fields/psi"], psi, rtol=2e-14)
+                expected = (dz * psi.sum(axis=1), dz*dr*np.einsum("j,tji->t", rho, phi))
+            for name, total in zip(("rbc_volume_per_area", "rbc_mass_per_area"), expected):
+                values = f["diagnostics/" + name][:]
+                assert values.shape == f["time"].shape
+                np.testing.assert_allclose(values, total, rtol=3e-14)
+                np.testing.assert_allclose(values, values[0], rtol=3e-14)
+
+
+@pytest.mark.parametrize("version", [None, 1, 3])
+def test_initial_version_rejection(solver, version):
+    result, _ = solver(version=version)
+    assert result.returncode != 0
+    assert "Regenerate" in result.stderr
+
+
+def test_invalid_density_grid(solver):
+    rho = np.linspace(1091, 1105, 32)
+    rho[5] += 0.1
+    result, _ = solver(rho=rho)
+    assert result.returncode != 0
+    assert "uniformly spaced" in result.stderr
+
+
+def test_default_grid_ridge_stationarity(solver):
+    from red_patterns.jacobian import TaylorFVM, ridge_state
+
+    model = TaylorFVM(n=256, alpha=2e-5)
+    phi = ridge_state(model)
+    result, out = solver(phi=phi, N=model.n, NU=model.nu, MU=model.mu, gradient="linear-full")
+    assert result.returncode == 0, result.stderr
+    with h5py.File(out / "run.h5") as f:
+        np.testing.assert_array_equal(f["fields/phi"][-1], phi)
+        np.testing.assert_allclose(f["fields/psi"][:], 0.02, atol=5e-16)
+
+
+def test_existing_result_survives_new_run(solver, tmp_path):
+    path = tmp_path / "run.h5"
+    with h5py.File(path, "w") as handle:
+        handle["original"] = 42
+    result, _ = solver(**{"out-dir": tmp_path})
+    assert result.returncode != 0
+    with h5py.File(path) as handle:
+        assert list(handle) == ["original"]
+        assert handle["original"][()] == 42

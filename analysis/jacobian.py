@@ -23,7 +23,7 @@ def _(mo):
     mo.md(r"""
     # Taylor FVM Jacobian
 
-    Stored populations $U_{ji}$ include density-bin quadrature: $\psi_i=\sum_j U_{ji}$.
+    The state is physical $\varphi_{ji}$ per unit density. Its marginal is $\psi_i=\Delta\rho\sum_j \varphi_{ji}$.
     Clamped ghost cells, zero boundary fluxes; rates are in s⁻¹ before time stepping.
     """)
     return
@@ -71,7 +71,7 @@ def _(h, mu, n, np, nu):
 @app.cell
 def _(beta, interaction, percoll_face, rho):
     def velocity(u, alpha=0.0):
-        psi = u.sum(axis=0)
+        psi = (rho[1] - rho[0]) * u.sum(axis=0)
         return (
             -alpha * (rho[:, None] - percoll_face[1:-1])
             - beta * interaction(psi)
@@ -93,7 +93,7 @@ def _(h, n, np, velocity):
 
 
 @app.cell
-def _(beta, h, interaction, mu, n, np, nu, velocity):
+def _(beta, h, interaction, mu, n, np, nu, rho, velocity):
     def jacobian_action(base, q, alpha=0.0):
         """Apply DF(base) to q without constructing the full N² × N² matrix."""
         v = velocity(base, alpha)
@@ -103,7 +103,7 @@ def _(beta, h, interaction, mu, n, np, nu, velocity):
 
         upstream = np.where(v > 0, base[:, :-1], base[:, 1:])
         q_upstream = np.where(v > 0, q[:, :-1], q[:, 1:])
-        delta_v = -beta * interaction(q.sum(axis=0))
+        delta_v = -beta * interaction((rho[1] - rho[0]) * q.sum(axis=0))
         delta_flux = np.zeros((n, n + 1))
         delta_flux[:, 1:-1] = upstream * delta_v + v * q_upstream
         return -np.diff(delta_flux, axis=1) / h
@@ -114,13 +114,13 @@ def _(beta, h, interaction, mu, n, np, nu, velocity):
 @app.cell
 def _(n, np, psi0, rho):
     weights = np.exp(-0.5 * ((rho - 1100.0) / 4.0) ** 2)
-    weights /= weights.sum()
+    weights /= (rho[1] - rho[0]) * weights.sum()
     homogeneous = np.broadcast_to(psi0 * weights[:, None], (n, n)).copy()
 
     # Nearest-bin LINEAR_FULL ridge: class j occupies cell N - 1 - j.
     occupied = n - 1 - np.arange(n)
     ridge = np.zeros((n, n))
-    ridge[np.arange(n), occupied] = psi0
+    ridge[np.arange(n), occupied] = psi0 / (rho[1] - rho[0])
     return homogeneous, occupied, ridge
 
 

@@ -88,20 +88,19 @@ def fit_log_mode(values, time, *, amplitude_floor=0.0, empirical=False):
 
 def read_run(path):
     """Keep saved float64 precision before subtracting small perturbations."""
-    with h5py.File(path, "r") as handle:
-        result = {name: np.asarray(handle[key], dtype=np.float64) for name, key in
-                  (("psi", "fields/psi"), ("time", "time"), ("z", "coords/z"))}
-        result["path"] = str(Path(path).resolve())
-        result["rho"] = np.asarray(handle["coords/rho"]) if "coords/rho" in handle else None
-        result["model"] = dict(handle["config/model"].attrs)
-        result["run"] = dict(handle["config/run"].attrs)
-        variant = "tayl" if "config/model/variant/tayl" in handle else "conv"
-        result["variant"] = {
-            key: value for key, value in handle[f"config/model/variant/{variant}"].attrs.items()
-            if key != "kernelSource"
-        }
-        kernel_key = "config/model/variant/conv/kernel_values"
-        result["kernel"] = np.asarray(handle[kernel_key]) if kernel_key in handle else None
+    from .runs import RunData
+    from dataclasses import asdict
+    run = RunData.from_h5(path)
+    model = asdict(run.config.model)
+    variant = model.pop("variant")
+    result = dict(path=str(Path(path).resolve()), psi=run.load_psi(), time=run.time,
+                  z=run.z, rho=run.rho, model=model, run=asdict(run.config.run),
+                  variant=variant, kernel=None)
+    if model["modelType"] == "CONV":
+        with h5py.File(path, "r") as handle:
+            key = "config/model/variant/conv/kernel_values"
+            if key in handle:
+                result["kernel"] = np.asarray(handle[key], dtype=np.float64)
     return result
 
 

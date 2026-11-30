@@ -40,8 +40,8 @@ def _():
     the nonlinear RHS. The source is `src/cuda_kernel.cu`; the derivation and
     interpretation are in `docs/jacobian_benchmark.md`.
 
-    The state is the stored population $U_{ji}=\Delta\rho\,\varphi_{ji}$, so
-    $\psi_i=\sum_j U_{ji}$. The full domain length is $\ell=0.07$ m, not 0.06 m.
+    The state is the physical field $\varphi_{ji}$, with
+    $\psi_i=\Delta\rho\sum_j \varphi_{ji}$. The full domain length is $\ell=0.07$ m, not 0.06 m.
     Defaults: $\bar\psi=0.02$, $\nu=-4\times10^{-30}$,
     $\mu=-4\times10^{-37}$, $\beta=7.4\times10^{23}$,
     and ridge $\alpha=2\times10^{-5}$.
@@ -91,7 +91,7 @@ def _():
     mo.md(r"""
     For a spatially uniform unforced base, $v_0=0$ and adjacent populations
     agree. Thus the upwind switch has a unique first derivative:
-    $\delta J_{jf}=-\beta U_{0,j}(T\delta\psi)_f$.
+    $\delta J_{jf}=-\beta \varphi_{0,j}(T\delta\psi)_f$.
     Summing over density gives $\dot{\delta\psi}=\beta\bar\psi BT\delta\psi$.
     Cell-centered cosines diagonalize this matrix exactly:
 
@@ -168,7 +168,7 @@ def _():
     The production initializer puts density class $j$ into cell $r=N-1-j$.
     Its marginal is constant. At every interior face the upstream base
     population is zero and the velocity is nonzero, so
-    $$\delta J=\underbrace{U_{\rm up,0}\delta v}_{0}+v_0\delta U_{\rm up}.$$
+    $$\delta J=\underbrace{\varphi_{\rm up,0}\delta v}_{0}+v_0\delta\varphi_{\rm up}.$$
     Interactions disappear from this Jacobian. Each density block transports
     toward its occupied cell; ordering by distance to that cell makes it triangular.
     There is one mass-changing zero eigenvalue per class, and all remaining

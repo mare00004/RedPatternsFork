@@ -85,46 +85,22 @@ cmake .. \
 cmake --build .
 ```
 
-## Running
+## Running a simulation
 
-In order to run the simulation you will need to have a CUDA capable GPU on your system. You can check this with `nvidia-smi`.
+From the repository root, run `uv run marimo edit analysis/workbench.py` or
+define a simulation in Python.
 
-You can change the following parameters for the simulation via the command line:
+```python
+from red_patterns import sim
 
-- $N = ...$ ...
-- ...
-
-Any parameter you don't change will take on one of the following default parameters:
-
-- ...
-
-Theoretically you could run the simulation without any parameters with `./red-patterns` (from within `./build`). Or you could only selectively overwrite the paramters that you actually want to change.
-
-To get a list of all the options you can change run `./red-patterns --help`. This will print:
-
+base = sim.Simulation(grid=sim.Grid(n=64), timing=sim.Timing(1, 0.005, 0.1))
+path = base.run_local("out/gaussian", binary="build/release/red-patterns")
 ```
-Explanation TODO
 
-Usage:
-         red-patterns [COMMON...]
-         red-patterns  -c|--use-convolution [COMMON...]
-         red-patterns  -t|--use-taylor --NU=<double> --MU=<double> [COMMON...]
-
-COMMON:
-        --T=<double>              total simulation time in seconds
-        --DT=<double>             time increment in seconds
-        --NO=<int>                time steps between saves
-        --gradient=linear|sigmoid Pressure gradient
-        --U=<double>              RBC effective interaction energy in Joule
-        --PSI=<double>            RBC average volume fraction
-        -o, --out-dir=<file>      directory where simulation data is stored
-CONVOLUTION:
-        -c, --use-convolution     use convolution integral
-TAYLOR:
-        -t, --use-taylor          use taylor approximation
-        --NU=<double>             interaction nu
-        --MU=<double>             interaction mu
-```
+Use `sim.write_inputs(base, directory)` to generate the physical initial field,
+validated specification and any convolution kernel. Inspect the argument list
+with `sim.cli_args(base, inputs, binary=binary, output=directory)`. The binary
+takes either `--use-taylor --NU=... --MU=...` or `--use-convolution --kernel-file=...`.
 
 ## Analyzing the Output
 
@@ -138,15 +114,10 @@ Convolution kernel files must include scalar `/kernel` attributes `DZ`,
 `subDiv`. Regenerate older files without sampling metadata using the kernel
 exporter before running them.
 
-The result of running the simulation with a given set of parameters will be a single [HDF5] file called `run.h5` stored inside the folder given by `--out-dir`. This file contains the data produced by the simulation as well as all the configuration to reproduce the data. That means as long as you have the `run.h5` file you can easily reproduce any simulation later by:
-
-1. Getting the commit hash
-2. Cloning the [repository]()
-3. Building the simulation and rerunning it with the same parameters using `... hdf5 get arg_line attribute ...`
-
-[HDF5] has well supported libraries so you can analyize the data yourself, but this repository also contains a couple of notebooks that might be helpful. See [???]
-
-The structure of the HDF5 file is:
+The simulator writes float64 fields and diagnostics to `run.h5`. Initial
+and result files carry the root attribute `format_version=2`. Regenerate
+older files into a new directory. A generated result includes the validated
+JSON specification at `/run_spec`.
 
 | Dataset | Shape | Coordinates |
 | --- | --- | --- |
@@ -154,16 +125,18 @@ The structure of the HDF5 file is:
 | `/coords/rho` | `(N,)` | density bins |
 | `/coords/z` | `(N,)` | cell centers, `(i + 1/2) DZ` |
 | `/coords/z_face` | `(N + 1,)` | cell faces, `f DZ`, including both boundaries |
-| `/fields/phi` | `(T, N, N)` | time, rho, z |
+| `/fields/phi` | `(T, N, N)` | physical volume fraction per unit density (m³/kg), time, rho, z |
 | `/fields/psi` | `(T, N)` | time, z |
 | `/fields/percoll` | `(T, N + 1)` | time, z_face; physical density in g/L |
 | `/fields/face_velocity` | `(T, N, N + 1)` | time, rho, z_face |
 | `/fields/face_flux` | `(T, N, N + 1)` | time, rho, z_face |
+| `/diagnostics/rbc_volume_per_area` | `(T,)` | full-tube RBC volume per area (m³/m²) |
+| `/diagnostics/rbc_mass_per_area` | `(T,)` | full-tube RBC mass per area (kg/m²) |
 
-Fields are saved according to the selected `--store` options. All Percoll
-profiles are evaluated directly at faces and used there by the flux calculation.
-Older files store Percoll at the `N` cell centers; the workbench supports both
-layouts. New files identify its coordinates as `time z_face`.
+The marginal is `psi = drho * phi.sum(axis=0)` for one frame. The solver
+reads the uniformly spaced density coordinates from the initial file.
+`--store=none` clears the default fields. Add `--store=psi` for a marginal-only
+run, or leave the selection empty to save the diagnostics at every saved time.
 
 ## Workflows
 
@@ -176,29 +149,12 @@ If you are a member of UdS and have access to the SIC GPU Cluster, then you can 
 1.  You can access the HTCondor submission node only from within the university network. Normally you need to be on campus or use CiscoAnyConnect as a VPN, but you can do the same from the commandline with `sudo openconnect asa1.uni-saarland.de --user <user> --authgroup "UdS"`
 2.  Then you can connect to the submission node via SSH with `ssh <user>@conduit.hpc.uni-saarland.de`. You will need your passphrase for your ssh-key and your user password.
 3.  After that you can create a new directory and copy the `sweep.submit` file, the `run-sim.sh` script and, if you want, the `submit-sweep.sh` helper script from the `cluster/` directory to the cluster. To copy a single file to the cluster (without a gui) you can use `scp`, while connected to your **local** machine: `scp <path-to-file> <user>@<remote>:<path-on-remote>`. You can also mount a remote directory to your local machine with `sshfs <user>@<remote>:<path-on-remote> <path-on-local>`. Don't forget to unmount it later with `fusermount3 -u <path-on-local>`.
-4.  Then you have to create a `params.txt` file on the server. An example `paramters.txt` file can be found in the repository. For each job you specify all the CLI arguments on a single line.
-5.  To submit all the jobs run `condor_submit sweep.submit` or use the helper script `submit-sweep.sh`. This prints your `<cluster-id>`.
+4. Generate `runs.jsonl` and `run_ids.txt` with `analysis/gen-params.py`.
+5. Run `cluster/submit-sweep.sh path/to/sweep IMAGE_TAG` from the repository root.
 6.  To check if the jobs are running correctly use `condor_q <cluster-id>` or `condor_q -nobatch <cluster-id>.<process-id>` to check the status of a specific job.
 7.  If you want to see the `stdout` of a job run `condor_tail -f <cluster-id>.<process-id>`.
 
 At the end of a jobs execution the logs and simulation data will be copied to the `RUN_DIR`, which is by default the same directory where the `sweep.submit` file livess
 
-#### Copying the data back
-
-Use:
-
-```bash
-rsync
-```
-
-#### Or analyzing it directely on the server
-
-...
-
-### For anyone
-
-...
-
-## Explanation
-
-...
+Read the analysis and cluster instructions for the table API, notebook entry
+points and headless Parquet commands. [Analysis](analysis/README.md) · [Cluster](cluster/README.md)

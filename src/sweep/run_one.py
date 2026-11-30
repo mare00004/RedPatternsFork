@@ -1,62 +1,11 @@
 from __future__ import annotations
 
 import argparse
-import shlex
-import subprocess
 from pathlib import Path
-from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-from red_patterns.kernel import (
-    KernelConfig,
-    compute_kernel,
-    write_kernel_h5,
-)
-from red_patterns.models import ConvRun, TaylorRun
-from red_patterns.phi import phi_field_from_params
-from red_patterns.sim import build_cli_args, locate_binary
+from red_patterns.sim import launch, locate_binary, write_run_inputs
 from red_patterns.sweep_jobs import find_run_by_id, load_runs_jsonl
-
-
-def kernel_config_from_params(
-    params: dict[str, Any], output_path: Path
-) -> KernelConfig:
-    return KernelConfig.from_params(params, output_path)
-
-
-def cli_args_from_payload(
-    *,
-    run: TaylorRun | ConvRun,
-    binary_path: Path,
-    out_dir: Path,
-    phi_path: Path,
-    kernel_path: Path | None,
-) -> list[str]:
-    """Assemble the ``red-patterns`` CLI for a single parsed ``runs.jsonl`` payload."""
-    if isinstance(run, TaylorRun):
-        mode = "Taylor"
-        nu = float(run.NU)
-        mu = float(run.MU)
-    elif isinstance(run, ConvRun):
-        mode = "Convolution"
-        nu = 0.0
-        mu = 0.0
-    else:
-        raise AssertionError(f"unreachable run type: {type(run).__name__}")
-    return build_cli_args(
-        binary_path=binary_path,
-        mode=mode,
-        out_dir=out_dir,
-        phi_path=phi_path,
-        kernel_path=kernel_path,
-        gradient=run.gradient.value,
-        N=run.N,
-        t_final=run.T,
-        dt=run.DT,
-        storeTime=run.storeTime,
-        nu=nu,
-        mu=mu,
-    )
 
 
 def _resolve_binary(binary: str | None) -> Path:
@@ -78,51 +27,13 @@ def run_selected(
     runs = load_runs_jsonl(runs_jsonl)
     run = find_run_by_id(runs, run_id)
 
-    work_dir = work_dir.resolve()
-    work_dir.mkdir(parents=True, exist_ok=True)
-
-    run_spec_path = work_dir / "run_spec.json"
-    command_path = work_dir / "command.txt"
-    output_h5 = work_dir / "run.h5"
-    phi_path = work_dir / "phi.h5"
-    kernel_path: Path | None = None
-
-    run_spec_path.write_text(
-        run.model_dump_json(indent=2) + "\n", encoding="utf-8"
-    )
-
-    phi_params = run.phi.params
-    phi_field = phi_field_from_params(phi_params)
-    phi_result = phi_field.compute()
-    phi_field.write_phi_h5(phi_path, phi_result)
-
-    if isinstance(run, ConvRun):
-        kernel_params = dict(run.kernel.params)
-        kernel_path = work_dir / "kernel.h5"
-        kernel_cfg = kernel_config_from_params(kernel_params, kernel_path)
-        kernel_result = compute_kernel(kernel_cfg)
-        write_kernel_h5(kernel_path, kernel_result, kernel_cfg)
-
-    binary_path = _resolve_binary(binary)
-    args = cli_args_from_payload(
-        run=run,
-        binary_path=binary_path,
-        out_dir=work_dir,
-        phi_path=phi_path,
-        kernel_path=kernel_path,
-    )
-    command_path.write_text(shlex.join(args) + "\n", encoding="utf-8")
-
+    inputs = write_run_inputs(run, work_dir)
     try:
-        subprocess.run(args, check=True, cwd=work_dir)
+        return launch(inputs, binary=_resolve_binary(binary), output=work_dir)
     finally:
-        phi_path.unlink(missing_ok=True)
-        if kernel_path is not None:
-            kernel_path.unlink(missing_ok=True)
-
-    if not output_h5.exists():
-        raise FileNotFoundError(f"Simulation finished without creating {output_h5}")
-    return output_h5
+        inputs.phi.unlink(missing_ok=True)
+        if inputs.kernel is not None:
+            inputs.kernel.unlink(missing_ok=True)
 
 
 def build_parser() -> argparse.ArgumentParser:

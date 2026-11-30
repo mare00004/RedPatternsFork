@@ -238,7 +238,7 @@ int runSim(SimConfig &cfg) {
     double currentTime = 0.0;
     try {
         // Kernel metadata may change subDiv and M; upload the resolved config.
-        checkCuda(cudaMemcpyToSymbol(d_cfg, &cfg, sizeof(SimConfig)));
+
         checkCuda(cudaMalloc(&d_invalidStep, sizeof(int)));
         checkCuda(cudaMalloc(&d_R, TO_BYTES(numRhoPoints)));
         checkCuda(cudaMalloc(&d_phi, TO_BYTES(numPhiPoints)));
@@ -262,13 +262,6 @@ int runSim(SimConfig &cfg) {
 
         printf("Initializing device memory...\n");
 
-        // Initializing density coordinate rho.
-        for (int j = 0; j < numRhoPoints; j++) {
-            h_R[j] = RC - RL / 2 + RL * (double(j) / double(numRhoPoints - 1));
-        }
-        checkCuda(cudaMemcpy(d_R, h_R.data(), TO_BYTES(numRhoPoints), cudaMemcpyHostToDevice));
-
-        // Initializing Z coordinate at cell centers
         for (int j = 0; j < numZCells; j++) {
             h_Z[j] = (double(j) + 0.5) * cfg.run.DZ;
         }
@@ -279,12 +272,15 @@ int runSim(SimConfig &cfg) {
         printf("Loading Initial Phi file...\n");
 
         // FIX: Update N to numPhiPoints?
-        if (loadInitialPhiFile(cfg.model.initialPhiFile, &loadedPhi, N) != 0) {
+        if (loadInitialPhiFile(cfg.model.initialPhiFile, &loadedPhi, h_R.data(), &cfg) != 0) {
             fprintf(stderr, "Failed to load initial phi from %s\n", cfg.model.initialPhiFile);
             cleanup();
             return failRun("Failed to load initial phi", 0, 0.0, 0.0, 0.0);
         }
 
+        cfg.run.DR = h_R[1] - h_R[0];
+        checkCuda(cudaMemcpy(d_R, h_R.data(), TO_BYTES(numRhoPoints), cudaMemcpyHostToDevice));
+        checkCuda(cudaMemcpyToSymbol(d_cfg, &cfg, sizeof(SimConfig)));
         printf("Initial Phi file loaded.\n");
 
         // FIX: Update N to numPhiPoints?

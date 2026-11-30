@@ -5,6 +5,7 @@ app = marimo.App(width="full")
 
 
 with app.setup:
+    import os
     from pathlib import Path
 
     import altair as alt
@@ -19,8 +20,7 @@ with app.setup:
     from red_patterns.finite_time_stability import (
         analyze_adaptive, demo_sweep, phase_coordinates, prepare_pair, theory_overlays,
     )
-    from red_patterns.stability_sweep import ridge_pairs
-    from red_patterns.sweep_catalog import selected_sweep_catalog, sweep_directory_picker
+    from red_patterns.tables import read_condor_sweep, match_ridges, ridge_growth
 
 
 @app.cell(hide_code=True)
@@ -63,7 +63,7 @@ def _():
 
             | Symbol | Meaning |
             | --- | --- |
-            | ψ(z,t) | Concentration marginal obtained by summing the density-resolved population over density. |
+            | ψ(z,t) | Concentration marginal $\Delta\rho\sum_j\varphi_{ji}$ on the full density grid. |
             | δψ | Perturbed concentration minus reference concentration; the signal analyzed here. |
             | z, t | Spatial coordinate and saved simulation time. Plots use cm for z and seconds for t. |
             | m | DCT-II cosine mode number. Higher m means shorter spatial wavelength. |
@@ -105,9 +105,9 @@ def _():
 
 @app.cell
 def _():
-    directory = sweep_directory_picker(mo, initial_path=Path.cwd(), label="Paired Taylor sweep directory")
+    directory = mo.ui.text(value=os.getenv("RP_SWEEP", ""), label="Paired Taylor sweep directory or ridge-growth Parquet file", full_width=True)
     refresh = mo.ui.run_button(label="Refresh saved results")
-    demo = mo.ui.checkbox(value=mo.app_meta().mode == "script", label="Synthetic validation sweep")
+    demo = mo.ui.checkbox(value=mo.app_meta().mode == "script" and not os.getenv("RP_SWEEP"), label="Synthetic validation sweep")
     mo.vstack([directory, mo.hstack([refresh, demo])])
     return demo, directory, refresh
 
@@ -115,41 +115,45 @@ def _():
 @app.cell
 def _(demo, directory, refresh):
     refresh.value
+    runs, saved, examples = None, None, {}
     if demo.value:
-        pairs, prepared = demo_sweep()
-        _message = mo.md("**Synthetic data:** directly excited cosine modes with analytic growth rates.")
+        pairs, examples = demo_sweep()
+    elif directory.value and Path(directory.value).is_file():
+        saved = pd.read_parquet(directory.value)
+        mo.stop("growth_s_inv" not in saved, mo.md("Select a ridge-growth Parquet table."))
+        pairs = saved.drop_duplicates("run_id").to_dict("records")
     else:
-        _catalog, _message = selected_sweep_catalog(mo, directory)
-        pairs = ridge_pairs(_catalog) if _catalog is not None else []
-        prepared = {}
-        for _pair in mo.status.progress_bar(pairs, title="Loading paired fields and caching DCTs"):
-            if _pair["status"] == "ready":
-                try:
-                    prepared[_pair["run_id"]] = prepare_pair(
-                        read_run(_pair["perturbed_path"]), read_run(_pair["equilibrium_path"])
-                    )
-                except (OSError, KeyError, ValueError) as _exc:
-                    _pair["status"] = f"Cannot load: {_exc}"
-    _availability = pd.DataFrame(pairs).drop(columns=["perturbed_path", "equilibrium_path"], errors="ignore")
-    mo.vstack([_message, mo.md(f"**{len(prepared)} / {len(pairs)} pairs loaded.**"),
-               mo.accordion({"Loaded pairs and reasons for missing results": mo.ui.table(_availability, selection=None)})])
-    return pairs, prepared
+        runs = read_condor_sweep(directory.value) if directory.value else None
+        pairs = match_ridges(runs) if runs is not None else []
+    _availability = pd.DataFrame(pairs).drop(columns=["run_spec"], errors="ignore")
+    mo.vstack([mo.md(f"Found **{len(pairs)} pairs**."),
+               mo.accordion({"Pair availability": mo.ui.table(_availability, selection=None)})])
+    return examples, pairs, runs, saved
 
 
 @app.cell
-def _(pairs, prepared):
-    mo.stop(not prepared, mo.md("Select a sweep with complete Taylor LINEAR_FULL ridge pairs."))
-    _max_mode = min(_data["raw"].shape[1] - 1 for _data in prepared.values())
-    _ready = [_p for _p in pairs if _p["run_id"] in prepared]
-    _low = min(max(1, min(_p["mode_min"] for _p in _ready)), _max_mode)
-    _high = min(max(_p["mode_max"] for _p in _ready), _max_mode)
+def _(examples, pairs, runs, saved):
+    mo.stop(not pairs, mo.md("Select a sweep with Taylor LINEAR_FULL ridge pairs."))
+    if saved is not None:
+        _settings = saved.iloc[0]
+        _low, _high = int(_settings.mode_min), int(_settings.mode_max)
+        _max_mode = max(1, _high)
+    else:
+        _max_mode = (min(d["raw"].shape[1] for d in examples.values()) - 1 if examples
+                     else int(runs.N.dropna().min()) - 1)
+        _low = min(_max_mode, min((p.get("mode_min", 1) for p in pairs), default=1))
+        _high = min(_max_mode, max((p.get("mode_max", 1) for p in pairs), default=1))
+    _policies = {"Empirical slopes": "empirical", "Strict": "strict"}
+    if saved is not None:
+        _policies = {k:v for k,v in _policies.items() if v == _settings.fit_policy}
     fit_policy = mo.ui.dropdown(
-        options={"Empirical slopes": "empirical", "Strict": "strict"},
-        value="Empirical slopes", label="Fit policy",
+        options=_policies,
+        value="Strict" if saved is not None and _settings.fit_policy == "strict" else "Empirical slopes",
+        label="Fit policy",
     )
-    min_samples_ui = mo.ui.number(start=5, value=8, step=1, label="Minimum saved frames per fit")
+    min_samples_ui = mo.ui.number(start=5, value=int(_settings.min_fit_samples) if saved is not None else 8, disabled=saved is not None, step=1, label="Minimum saved frames per fit")
     modes = mo.ui.range_slider(
-        start=0, stop=_max_mode, step=1, value=[_low, max(_low, _high)],
+        start=0, stop=_max_mode, step=1, value=[_low, max(_low, _high)], disabled=saved is not None,
         label="Cosine modes to analyze (inclusive; controls both maps)",
         show_value=True, full_width=True, debounce=True,
     )
@@ -164,10 +168,11 @@ def _(pairs, prepared):
 
 
 @app.cell
-def _(fit_policy):
+def _(fit_policy, saved):
     _empirical = fit_policy.value == "empirical"
     tolerance_ui = mo.ui.number(
-        start=0.001, value=0.25 if _empirical else 0.05, step=0.005,
+        start=0.0, value=float(saved.iloc[0].log_tolerance) if saved is not None else (0.25 if _empirical else 0.05),
+        disabled=saved is not None, step=0.005,
         label=("Log residual standard deviation tolerance" if _empirical else
                "Maximum absolute log residual tolerance"),
     )
@@ -258,36 +263,28 @@ def _(fit_policy, min_samples_ui, tolerance_ui):
 
 
 @app.cell
-def _(fit_policy, min_samples_ui, modes, pairs, prepared, tolerance_ui):
-    mo.stop(min_samples_ui.value is None or tolerance_ui.value is None,
-            mo.md("Enter the minimum sample count and log-residual tolerance."))
-    results = {
-        _id: analyze_adaptive(_data, *map(int, modes.value),
-                              min_samples=int(min_samples_ui.value), log_tolerance=tolerance_ui.value,
-                              empirical=fit_policy.value == "empirical")
-        for _id, _data in prepared.items()
-    }
-    _rows = []
-    for _pair in pairs:
-        _row = {k: v for k, v in _pair.items() if not k.endswith("_path")}
-        # Do not confuse the seeded band with the selected analysis band.
-        _row["seeded_mode_min"] = _row.pop("mode_min")
-        _row["seeded_mode_max"] = _row.pop("mode_max")
-        _row.update(dict(fastest_wavelength_cm=np.nan, max_growth_s_inv=np.nan,
-                         wavelength_status=_pair["status"], growth_status=_pair["status"]))
-        if _pair["run_id"] in results:
-            _row.update(results[_pair["run_id"]]["summary"])
-            _row["notes"] = "; ".join(prepared[_pair["run_id"]]["notes"])
-        _rows.append(_row)
-    summary = pd.DataFrame(_rows)
+def _(examples, fit_policy, min_samples_ui, modes, pairs, runs, saved, tolerance_ui):
+    settings = dict(mode_min=int(modes.value[0]), mode_max=int(modes.value[1]),
+                    min_samples=int(min_samples_ui.value), log_tolerance=tolerance_ui.value,
+                    empirical=fit_policy.value == "empirical")
+    if saved is not None:
+        modal_summary = saved
+    elif examples:
+        _blocks = []
+        for _pair in pairs:
+            _result = analyze_adaptive(examples[_pair["run_id"]], **settings)
+            _blocks.append(_result["table"].assign(**({k:v for k,v in _pair.items() if k != "status"} | _result["summary"] | {
+                "seeded_mode_min": _pair["mode_min"], "seeded_mode_max": _pair["mode_max"]})))
+        modal_summary = pd.concat(_blocks, ignore_index=True)
+    else:
+        modal_summary = ridge_growth(runs, **settings)
+    summary = modal_summary.drop_duplicates("run_id").copy()
+    for _col in ("boundary_coefficient", "dct_length_m", "theory_mobility", "NU", "MU"):
+        if _col not in summary:
+            summary[_col] = np.nan
     summary["nu_scaled"] = summary["NU"] / 1e-30
     summary["mu_scaled"] = summary["MU"] / 1e-37
-    modal_summary = pd.concat([
-        _result["table"].assign(run_id=_id) for _id, _result in results.items()
-    ], ignore_index=True).merge(
-        summary[["run_id", "reference_id", "NU", "MU", "epsilon", "seed"]], on="run_id", validate="many_to_one",
-    )
-    return modal_summary, results, summary
+    return modal_summary, settings, summary
 
 
 @app.cell
@@ -349,8 +346,17 @@ def _():
 
 
 @app.cell
-def _(coordinates, summary):
-    phase_data, axis_titles = phase_coordinates(summary, coordinates.value)
+def _(summary):
+    _seeds = sorted(summary["seed"].dropna().unique().tolist()) if "seed" in summary else []
+    map_seed = mo.ui.dropdown(_seeds, value=_seeds[0] if _seeds else None, label="Seed shown on maps")
+    map_seed if len(_seeds) > 1 else None
+    return (map_seed,)
+
+
+@app.cell
+def _(coordinates, map_seed, summary):
+    _data = summary[summary.seed == map_seed.value] if map_seed.value is not None else summary
+    phase_data, axis_titles = phase_coordinates(_data, coordinates.value)
     return axis_titles, phase_data
 
 
@@ -524,8 +530,8 @@ def _(axis_titles, contour_levels, modal_summary, overlay_data, phase_data):
                        "it does not take the largest amplitude. The wavelength map uses that mode's "
                        "wavelength only if its slope is positive. Each mode may have a different fit interval.\n\n"
                        "Cell edges lie halfway between samples and do not imply interpolation or "
-                       "averaging. Runs at identical ν, μ coordinates overlap. Inspection uses the "
-                       "first loaded matching run in sweep order when several share a cell. "
+                       "averaging. The seed selector separates repeated observations. Inspection uses the "
+                       "selected run ID when several seeds share a cell. "
                        "Before any selection, it shows the first loaded run.\n\n"
                        f"**{_omitted} rows omitted** because these coordinates are undefined "
                        "(sign restrictions in transformed views or missing normalization metadata).\n\n"
@@ -543,30 +549,42 @@ def _(axis_titles, contour_levels, modal_summary, overlay_data, phase_data):
 
 
 @app.cell
-def _(phase_heatmap, results, summary):
-    _selected_rows = phase_heatmap.apply_selection(summary)
-    _available = _selected_rows[_selected_rows["run_id"].isin(results)]
+def _(phase_heatmap, phase_data):
+    _selected_rows = phase_heatmap.apply_selection(phase_data)
+    _available = _selected_rows
     mo.stop(_available.empty, mo.callout(
         "This cell has no loaded pair to inspect. See its availability status above, "
         "or click another heatmap cell.", kind="warn"))
-    # No extra selector: a single heatmap click controls all run diagnostics.
-    _run = _available.iloc[0]
-    selected_run_id = _run["run_id"]
-    mo.vstack([
-        mo.md(f"## 4. Inspect the selected run\n\n**{selected_run_id}** · "
-              f"ν = {_run['NU']:.6e}, μ = {_run['MU']:.6e} · "
-              f"ε = {_run['epsilon']:.3e}, seed = {_run['seed']}"),
-        mo.md(f"{len(_available)} loaded runs match the current selection; showing the first in sweep order. "
-              "Click a heatmap cell to narrow the selection.") if len(_available) > 1 else
-        mo.md("The plots below update directly when you click another heatmap cell."),
-    ])
+    pair_choice = mo.ui.dropdown(_available.run_id.tolist(), value=_available.run_id.iloc[0],
+                                 label="Inspect pair (including repeated seeds)")
+    mo.vstack([mo.md("## 4. Inspect the selected pair"), pair_choice])
+    return (pair_choice,)
+
+
+@app.cell
+def _(pair_choice):
+    selected_run_id = pair_choice.value
     return (selected_run_id,)
 
 
 @app.cell
-def _(results, selected_run_id):
-    selected = results[selected_run_id]
-    return (selected,)
+def _(examples, selected_run_id, settings, summary):
+    if examples:
+        selected_data = examples[selected_run_id]
+    else:
+        _row = summary.set_index("run_id").loc[selected_run_id]
+        _paths = [_row.get("perturbed_path"), _row.get("equilibrium_path")]
+        mo.stop(_row.get("pair_status", "ready") != "ready" or
+                not all(isinstance(p, str) and Path(p).is_file() for p in _paths),
+                mo.md(f"Pair traces unavailable · {_row.get('status', 'missing result file')}"))
+        try:
+            selected_data = prepare_pair(*(read_run(p) for p in _paths))
+        except (OSError, KeyError, ValueError) as _error:
+            mo.stop(True, mo.md(str(_error)))
+    _high = min(settings["mode_max"], len(selected_data["z"]) - 1)
+    mo.stop(_high < settings["mode_min"], mo.md("Selected modes exceed this grid's resolution."))
+    selected = analyze_adaptive(selected_data, **(settings | {"mode_max": _high}))
+    return selected, selected_data
 
 
 @app.cell
@@ -716,8 +734,8 @@ def _(selected):
 
 
 @app.cell
-def _(inspect_mode, prepared, selected, selected_run_id):
-    _data = prepared[selected_run_id]
+def _(inspect_mode, selected_data, selected, selected_run_id):
+    _data = selected_data
     _time_indices = np.unique(np.linspace(
         0, len(_data["time"]) - 1, min(2400, len(_data["time"])), dtype=int,
     ))

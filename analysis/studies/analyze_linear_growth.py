@@ -22,6 +22,7 @@ with app.setup:
     from scipy.fft import dct, idct
 
     from red_patterns import get_rbc_cmap, plot_psi_arrays
+    from red_patterns.formats import require_version
     from red_patterns.linear_growth import (
         estimate_growth,
         fit_dct_mode,
@@ -31,12 +32,11 @@ with app.setup:
         uniform_step,
     )
 
-    REPO_ROOT = Path(__file__).resolve().parent.parent
+    REPO_ROOT = Path(__file__).resolve().parents[2]
 
     def read_psi_run(path):
-        # Read float64 directly: RunData currently casts saved data to float32,
-        # which can erase small perturbations before subtraction.
         with h5py.File(path, "r") as handle:
+            require_version(handle)
             result = {
                 "path": str(Path(path).resolve()),
                 "psi": np.asarray(handle["fields/psi"], dtype=np.float64),

@@ -10,6 +10,10 @@ from .types import Gradient, PhiType
 
 
 def ridge_pairs(catalog):
+    return match_ridge_entries(catalog.entries)
+
+
+def match_ridge_entries(entries):
     """Match all shared settings exactly, excluding displacement parameters.
 
     Never use default float tolerances for NU/MU: their magnitudes are tiny.
@@ -18,11 +22,12 @@ def ridge_pairs(catalog):
     def key(run):
         payload = run.model_dump(mode="json")
         payload.pop("run_id")
+        payload.pop("store_fields", None)
         for name in ("phi_type", "epsilon", "seed", "mode_min", "mode_max"):
             payload["phi"]["params"].pop(name, None)
         return json.dumps(payload, sort_keys=True)
 
-    entries = [entry for entry in catalog.entries
+    entries = [entry for entry in entries
                if isinstance(entry.run, TaylorRun)
                and entry.run.gradient == Gradient.LINEAR_FULL]
     references = {}

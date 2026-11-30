@@ -21,6 +21,8 @@
 extern "C" {
 #endif
 
+#define RP_H5_FORMAT_VERSION 2
+
 /*
  * Write an UNSIGNED INT attribute to an object.
  */
@@ -174,9 +176,9 @@ hid_t writeF64Vec(hid_t loc_id, const char *name, hsize_t n, const double *buf) 
 }
 
 // Kernel sampling metadata must be scalar to avoid reading an array into one double.
-static int readKernelScalar(hid_t group, const char *name, double *value) {
+static int readScalarAttr(hid_t group, const char *name, double *value) {
     if (H5Aexists(group, name) <= 0) {
-        fprintf(stderr, "Kernel is missing required sampling attribute %s\n", name);
+        fprintf(stderr, "Missing required scalar attribute %s\n", name);
         return -1;
     }
     hid_t attr = H5Aopen(group, name, H5P_DEFAULT);
@@ -214,9 +216,9 @@ int loadConvKernelFile(const char *path, double **kernelValues, SimConfig *cfg) 
     }
 
     group = H5Gopen2(file, "/kernel", H5P_DEFAULT);
-    if (group < 0 || readKernelScalar(group, "DZ", &dz) != 0 ||
-        readKernelScalar(group, "spacing", &spacing) != 0 ||
-        readKernelScalar(group, "subDiv", &subDiv) != 0) {
+    if (group < 0 || readScalarAttr(group, "DZ", &dz) != 0 ||
+        readScalarAttr(group, "spacing", &spacing) != 0 ||
+        readScalarAttr(group, "subDiv", &subDiv) != 0) {
         goto cleanup;
     }
     if (!isfinite(dz) || !isfinite(spacing) || !isfinite(subDiv) ||
@@ -280,7 +282,23 @@ cleanup:
     return status;
 }
 
-int loadInitialPhiFile(const char *path, double **phiValues, int expectedN) {
+static int readAxis(hid_t file, const char *path, double *axis, int n) {
+    hid_t dataset = H5Dopen2(file, path, H5P_DEFAULT);
+    if (dataset < 0)
+        return -1;
+    hid_t space = H5Dget_space(dataset);
+    int ok = space >= 0 && H5Sget_simple_extent_ndims(space) == 1 &&
+             H5Sget_simple_extent_npoints(space) == n &&
+             H5Dread(dataset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, axis) >= 0;
+    if (space >= 0)
+        H5Sclose(space);
+    H5Dclose(dataset);
+    return ok ? 0 : -1;
+}
+
+int loadInitialPhiFile(const char *path, double **phiValues, double *rho, const SimConfig *cfg) {
+    int expectedN = cfg->run.N;
+    double version, dr;
     hid_t file = -1;
     hid_t dset = -1;
     hid_t space = -1;
@@ -293,6 +311,29 @@ int loadInitialPhiFile(const char *path, double **phiValues, int expectedN) {
     file = H5Fopen(path, H5F_ACC_RDONLY, H5P_DEFAULT);
     if (file < 0) {
         goto cleanup;
+    }
+
+    if (readScalarAttr(file, "format_version", &version) != 0 || version != RP_H5_FORMAT_VERSION) {
+        fprintf(stderr, "Unsupported initial-condition format. Regenerate the file with format version 2.\n");
+        goto cleanup;
+    }
+    // Reuse the output buffer while checking the spatial axis.
+    if (readAxis(file, "/phi/z", rho, expectedN) != 0)
+        goto cleanup;
+    for (int i = 0; i < expectedN; ++i) {
+        if (!isfinite(rho[i]) || fabs(rho[i] - (i + 0.5) * cfg->run.DZ) > 1e-9 * cfg->run.DZ) {
+            fprintf(stderr, "Initial z coordinates must match the cell-centered solver grid.\n");
+            goto cleanup;
+        }
+    }
+    if (readAxis(file, "/phi/rho", rho, expectedN) != 0)
+        goto cleanup;
+    dr = rho[1] - rho[0];
+    for (int j = 1; j < expectedN; ++j) {
+        if (!isfinite(dr) || dr <= 0 || !isfinite(rho[j]) || fabs(rho[j] - rho[j - 1] - dr) > 1e-9 * dr) {
+            fprintf(stderr, "Initial density coordinates must be uniformly spaced and increasing.\n");
+            goto cleanup;
+        }
     }
 
     dset = H5Dopen2(file, "/phi/values", H5P_DEFAULT);
@@ -392,6 +433,7 @@ void writeInitialPhiData(hid_t file, const SimConfig *cfg, const double *initial
     H5Dwrite(dset, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, initialPhi);
     writeStrAttr(dset, "source", strlen(cfg->model.initialPhiFile) > 0 ? cfg->model.initialPhiFile : "internal");
     writeStrAttr(dset, "storage_order", "phi[rho_idx, z_idx]");
+    writeStrAttr(dset, "units", "m3/kg");
 
     H5Dclose(dset);
     H5Sclose(space);
@@ -418,11 +460,37 @@ int ts_create(
     w->t = 0;
     w->N = N;
 
-    w->file = H5Fcreate(path, H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+    w->file = H5Fcreate(path, H5F_ACC_EXCL, H5P_DEFAULT, H5P_DEFAULT);
     if (w->file < 0) {
         return -1;
     }
 
+    writeU32Attr(w->file, "format_version", RP_H5_FORMAT_VERSION);
+    hid_t input = H5Fopen(cfg->model.initialPhiFile, H5F_ACC_RDONLY, H5P_DEFAULT);
+    if (input < 0) {
+        ts_close(w);
+        return -1;
+    }
+    int spec_failed = H5Lexists(input, "run_spec", H5P_DEFAULT) > 0 &&
+                      H5Ocopy(input, "run_spec", w->file, "run_spec", H5P_DEFAULT, H5P_DEFAULT) < 0;
+    H5Fclose(input);
+    if (spec_failed) {
+        ts_close(w);
+        return -1;
+    }
+    w->rho = rho;
+    w->dz = cfg->run.DZ;
+    w->dr = cfg->run.DR;
+    hid_t diag = H5Gcreate2(w->file, "diagnostics", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+    w->dsetVolume = createExtendableF64Dataset(diag, "rbc_volume_per_area", 1, (hsize_t[]){ 0 }, (hsize_t[]){ H5S_UNLIMITED }, (hsize_t[]){ 1024 });
+    w->dsetMass = createExtendableF64Dataset(diag, "rbc_mass_per_area", 1, (hsize_t[]){ 0 }, (hsize_t[]){ H5S_UNLIMITED }, (hsize_t[]){ 1024 });
+    H5Gclose(diag);
+    if (w->dsetVolume < 0 || w->dsetMass < 0) {
+        ts_close(w);
+        return -1;
+    }
+    writeStrAttr(w->dsetVolume, "units", "m3/m2");
+    writeStrAttr(w->dsetMass, "units", "kg/m2");
     writeStrAttr(w->file, "git_commit", RP_BUILD_GIT_COMMIT);
     writeStrAttr(w->file, "git_describe", RP_BUILD_GIT_DESCRIBE);
 
@@ -445,7 +513,7 @@ int ts_create(
     /* /cords/rho */
     hid_t rho_ds = writeF64Vec(g_coords, "rho", N, rho);
     writeStrAttr(rho_ds, "long_name", "density");
-    writeStrAttr(rho_ds, "units", "?"); // TODO:
+    writeStrAttr(rho_ds, "units", "kg/m3");
     writeU32Attr(rho_ds, "N", (unsigned int)N);
     H5Dclose(rho_ds);
 
@@ -479,7 +547,7 @@ int ts_create(
     if (BITMAP_CONTAINS(cfg->run.store, PHI)) {
         w->dsetPhi = createExtendableF64Dataset(g_fields, "phi", 3, (hsize_t[]){ 0, N, N }, (hsize_t[]){ H5S_UNLIMITED, N, N }, (hsize_t[]){ 1, N, N });
         writeStrAttr(w->dsetPhi, "long_name", "time series of specific volume fraction of RBCs");
-        writeStrAttr(w->dsetPhi, "units", "volume fractoin (unit-less)");
+        writeStrAttr(w->dsetPhi, "units", "m3/kg");
         writeStrAttr(w->dsetPhi, "coordinates", "time rho z");
         writeStrAttr(w->dsetPhi, "storage_order", "phi[i*N + j] = phi(rho_i, z_j)");
     }
@@ -511,7 +579,7 @@ int ts_create(
     if (BITMAP_CONTAINS(cfg->run.store, FACE_FLUX)) {
         w->dsetFaceFlux = createExtendableF64Dataset(g_fields, "face_flux", 3, (hsize_t[]){ 0, N, N + 1 }, (hsize_t[]){ H5S_UNLIMITED, N, N + 1 }, (hsize_t[]){ 1, N, N + 1 });
         writeStrAttr(w->dsetFaceFlux, "long_name", "time series of axial flux at finite-volume faces");
-        writeStrAttr(w->dsetFaceFlux, "units", "m s-1");
+        writeStrAttr(w->dsetFaceFlux, "units", "m4 kg-1 s-1");
         writeStrAttr(w->dsetFaceFlux, "coordinates", "time rho z_face");
     }
 
@@ -535,6 +603,19 @@ static int appendFaceField(hid_t dataset, hsize_t timeIndex, hsize_t N, const do
     H5Sclose(mspace);
     H5Sclose(fspace);
     return result < 0 ? -1 : 0;
+}
+
+static int appendScalar(hid_t dataset, hsize_t index, double value) {
+    hsize_t size = index + 1, count = 1;
+    if (H5Dset_extent(dataset, &size) < 0)
+        return -1;
+    hid_t space = H5Dget_space(dataset);
+    hid_t scalar = H5Screate(H5S_SCALAR);
+    int ok = H5Sselect_hyperslab(space, H5S_SELECT_SET, &index, NULL, &count, NULL) >= 0 &&
+             H5Dwrite(dataset, H5T_NATIVE_DOUBLE, scalar, space, H5P_DEFAULT, &value) >= 0;
+    H5Sclose(space);
+    H5Sclose(scalar);
+    return ok ? 0 : -1;
 }
 
 int ts_append(
@@ -625,29 +706,19 @@ int ts_append(
         (faceFlux == NULL || appendFaceField(w->dsetFaceFlux, w->t, N, faceFlux) != 0))
         return -1;
 
-    // Append one t value
-    {
-        hsize_t newSize[1] = { w->t + 1 };
-        if (H5Dset_extent(w->dsetTime, newSize) < 0)
-            return -1;
-
-        hid_t fspace = H5Dget_space(w->dsetTime);
-        hsize_t start[1] = { w->t };
-        hsize_t count[1] = { 1 };
-        H5Sselect_hyperslab(fspace, H5S_SELECT_SET, start, NULL, count, NULL);
-
-        hsize_t mdims[1] = { 1 };
-        hid_t mspace = H5Screate_simple(1, mdims, NULL);
-
-        if (H5Dwrite(w->dsetTime, H5T_NATIVE_DOUBLE, mspace, fspace, H5P_DEFAULT, &t)) {
-            H5Sclose(mspace);
-            H5Sclose(fspace);
-            return -1;
-        }
-
-        H5Sclose(mspace);
-        H5Sclose(fspace);
+    double volume = 0, mass = 0;
+    for (hsize_t i = 0; i < N; ++i)
+        volume += psi[i];
+    for (hsize_t j = 0; j < N; ++j) {
+        double row = 0;
+        for (hsize_t i = 0; i < N; ++i)
+            row += phi[j * N + i];
+        mass += w->rho[j] * row;
     }
+    if (appendScalar(w->dsetVolume, w->t, volume * w->dz) ||
+        appendScalar(w->dsetMass, w->t, mass * w->dz * w->dr) ||
+        appendScalar(w->dsetTime, w->t, t))
+        return -1;
 
     w->t += 1;
     return 0;
@@ -668,6 +739,10 @@ void ts_close(TSWriter *w) {
         H5Dclose(w->dsetFaceVelocity);
     if (w->dsetFaceFlux > 0)
         H5Dclose(w->dsetFaceFlux);
+    if (w->dsetVolume > 0)
+        H5Dclose(w->dsetVolume);
+    if (w->dsetMass > 0)
+        H5Dclose(w->dsetMass);
     if (w->dsetTime > 0)
         H5Dclose(w->dsetTime);
     if (w->file > 0)

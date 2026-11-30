@@ -96,7 +96,7 @@ class SingleModeLinearFullRidgePhiTests(unittest.TestCase):
         phi_values = result.phi_values
         self.assertTrue(np.all(phi_values[: perturbed.wing_r, :] == 0.0))
         self.assertTrue(np.all(phi_values[:, : perturbed.wing_z] == 0.0))
-        active_average = phi_values[:, active].sum() / (
+        active_average = (rho[1] - rho[0]) * phi_values[:, active].sum() / (
             perturbed.N - 2 * perturbed.wing_z
         )
         self.assertAlmostEqual(active_average, perturbed.psi_avg)
@@ -138,7 +138,7 @@ class PerturbedLinearFullGaussianRidgePhiTests(unittest.TestCase):
         self.assertTrue(np.all(result.phi_values[:, : perturbed.wing_z] == 0.0))
         self.assertTrue(np.all(result.phi_values[:, perturbed.N - perturbed.wing_z :] == 0.0))
         self.assertAlmostEqual(
-            result.phi_values[:, active].sum() / (perturbed.N - 2 * perturbed.wing_z),
+            (rho[1] - rho[0]) * result.phi_values[:, active].sum() / (perturbed.N - 2 * perturbed.wing_z),
             perturbed.psi_avg,
         )
 
@@ -192,7 +192,7 @@ def test_displacement_index_excites_matching_dct_cosine(mode):
     field = phi_field_from_params(params)
     result = field.compute()
     baseline = phi_field_from_params({**params, "epsilon": 0}).compute()
-    coefficients = dct((result.phi_values - baseline.phi_values).sum(axis=0), norm="ortho")
+    coefficients = dct((result.rho[1] - result.rho[0]) * (result.phi_values - baseline.phi_values).sum(axis=0), norm="ortho")
     assert np.argmax(np.abs(coefficients)) == mode
     # Linearized conservative face displacement gives this cell-averaged cosine.
     b = np.random.default_rng(params["seed"]).normal()
@@ -250,7 +250,7 @@ def test_seeded_multimode_signed_small_displacements(epsilon):
     np.testing.assert_allclose(result.phi_values.sum(axis=1), baseline.phi_values.sum(axis=1), atol=1e-14)
     # Seeded weights retain the same signs for ±epsilon. The normalized response
     # excites every requested mode with the conservative face-displacement scale.
-    coeff = dct((result.phi_values - baseline.phi_values).sum(axis=0) / epsilon, norm="ortho")
+    coeff = dct((result.rho[1] - result.rho[0]) * (result.phi_values - baseline.phi_values).sum(axis=0) / epsilon, norm="ortho")
     modes = np.arange(3, 11)
     weights = np.random.default_rng(17).normal(size=len(modes))
     expected = (-params["psi_avg"] * weights * 2

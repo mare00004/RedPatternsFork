@@ -16,13 +16,13 @@ app = marimo.App(width="wide")
 with app.setup:
     from pathlib import Path
 
-    import h5py
     import marimo as mo
     import matplotlib.pyplot as plt
     import numpy as np
     from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
 
     from red_patterns import RunData, get_rbc_cmap, plot_psi
+    from red_patterns.plots import psi_map
 
 
 @app.cell(hide_code=True)
@@ -137,26 +137,6 @@ def _(selected_run_path):
 
 
 @app.function
-def load_animation_data(run_path):
-    """Load the fields required for a consistent pair of animations."""
-    with h5py.File(run_path, "r") as h5:
-        required = ("fields/phi", "fields/psi", "fields/face_flux", "coords/z_face")
-        missing = [key for key in required if key not in h5]
-        if missing:
-            raise ValueError(
-                "The selected run does not contain the required datasets: "
-                + ", ".join(missing)
-                + ". Re-run it with --store-fields phi,psi,face-flux."
-            )
-        return (
-            np.asarray(h5["fields/phi"], dtype=np.float32),
-            np.asarray(h5["fields/psi"], dtype=np.float32),
-            np.asarray(h5["fields/face_flux"], dtype=np.float32),
-            np.asarray(h5["coords/z_face"], dtype=np.float64),
-        )
-
-
-@app.function
 def save_animations(
     *,
     output_dir,
@@ -165,12 +145,11 @@ def save_animations(
     frames_per_second,
     requested_frames,
     run,
-    phi,
-    psi,
-    face_flux,
-    z_face,
 ):
     """Write the heatmap and a side-by-side animation; return their paths."""
+    if not {"phi", "face_flux"}.issubset(run.fields):
+        raise ValueError("Select a run with phi and face-flux fields.")
+    psi = run.load_psi()
     output_dir.mkdir(parents=True, exist_ok=True)
     extension = str(animation_format)
     frame_indices = np.unique(
@@ -187,32 +166,22 @@ def save_animations(
         writer = PillowWriter(fps=int(frames_per_second))
 
     heatmap_path = output_dir / f"{prefix}_psi_zt.png"
-    heatmap = plt.figure(constrained_layout=True)
-    heatmap_ax = heatmap.add_subplot()
-    image = heatmap_ax.imshow(
-        100.0 * psi.T,
-        origin="lower",
-        aspect="auto",
-        interpolation="nearest",
-        cmap=get_rbc_cmap(),
-        vmin=0.0,
-        vmax=100.0,
-        extent=(float(run.time[0]), float(run.time[-1]), float(run.z[0] * 100), float(run.z[-1] * 100)),
-    )
-    heatmap_ax.set(xlabel=r"$t$ [s]", ylabel=r"$z$ [cm]", title=r"$\psi(z,t)$")
-    heatmap.colorbar(image, ax=heatmap_ax, label=r"$\psi$ [%]")
+    heatmap, ax = plt.subplots(layout="constrained")
+    image = psi_map(ax, run.time, run.z, psi, cmap=get_rbc_cmap(), vmin=0, vmax=1)
+    heatmap.colorbar(image, label="ψ")
     heatmap.savefig(heatmap_path, dpi=200)
     plt.close(heatmap)
 
     z_cm = np.asarray(run.z, dtype=np.float64) * 100.0
     rho = np.asarray(run.rho, dtype=np.float64)
-    z_face_cm = np.asarray(z_face, dtype=np.float64) * 100.0
+    z_face_cm = run.z_face * 100.0
     def phi_color_limits(frame):
         phi_min, phi_max = float(np.nanmin(frame)), float(np.nanmax(frame))
         return (phi_min, phi_max) if phi_min != phi_max else (phi_min, phi_min + 1.0)
 
-    phi_min, phi_max = phi_color_limits(phi[frame_indices[0]])
-    rho_count, face_count = face_flux.shape[1:]
+    initial_phi = run.phi_frame(frame_indices[0])
+    phi_min, phi_max = phi_color_limits(initial_phi)
+    rho_count, face_count = len(rho), len(z_face_cm)
     rho_indices = np.unique(np.linspace(0, rho_count - 1, min(12, rho_count), dtype=int))
     face_indices = np.unique(np.linspace(0, face_count - 1, min(16, face_count), dtype=int))
     flux_rho, flux_z = np.meshgrid(rho[rho_indices], z_face_cm[face_indices])
@@ -230,7 +199,7 @@ def save_animations(
     psi_ax = animation_figure.add_subplot(animation_grid[0, 1])
     heatmap_ax = animation_figure.add_subplot(animation_grid[1, :])
     phi_image = phi_ax.imshow(
-        phi[frame_indices[0]].T,
+        initial_phi.T,
         origin="lower",
         aspect="auto",
         extent=(rho[0], rho[-1], z_cm[0], z_cm[-1]),
@@ -238,6 +207,7 @@ def save_animations(
         vmax=phi_max,
         cmap="viridis",
     )
+    animation_figure.colorbar(phi_image, ax=phi_ax, label="φ (m³/kg)")
     phi_ax.set(xlabel=r"$\rho$ [g/L]", ylabel=r"$z$ [cm]")
     quiver = phi_ax.quiver(flux_rho, flux_z, np.zeros_like(flux_z), np.zeros_like(flux_z), color="white", width=0.005, scale_units="xy", scale=1)
     phi_ax.set_xlim(rho[0], rho[-1])
@@ -256,28 +226,17 @@ def save_animations(
         ylim=(psi_min, psi_max),
     )
     psi_ax.grid(alpha=0.3)
-    animation_heatmap = heatmap_ax.imshow(
-        100.0 * psi.T,
-        origin="lower",
-        aspect="auto",
-        interpolation="nearest",
-        cmap=get_rbc_cmap(),
-        vmin=0.0,
-        vmax=100.0,
-        extent=(float(run.time[0]), float(run.time[-1]), z_cm[0], z_cm[-1]),
-    )
-    animation_figure.colorbar(
-        animation_heatmap, ax=heatmap_ax, label=r"$\psi$ [%]", pad=0.02
-    )
-    heatmap_ax.set(xlabel=r"$t$ [s]", ylabel=r"$z$ [cm]", title=r"$\psi(z,t)$")
+    animation_heatmap = psi_map(heatmap_ax, run.time, run.z, psi, cmap=get_rbc_cmap(), vmin=0, vmax=1)
+    animation_figure.colorbar(animation_heatmap, ax=heatmap_ax, label="ψ")
     time_cursor = heatmap_ax.axvline(
         float(run.time[frame_indices[0]]), color="white", linewidth=1.5
     )
 
     def update_animation(frame_index):
-        phi_image.set_data(phi[frame_index].T)
-        phi_image.set_clim(*phi_color_limits(phi[frame_index]))
-        sampled_flux = face_flux[frame_index][np.ix_(rho_indices, face_indices)]
+        phi = run.phi_frame(frame_index)
+        phi_image.set_data(phi.T)
+        phi_image.set_clim(*phi_color_limits(phi))
+        sampled_flux = run.field_frame("face_flux", frame_index)[np.ix_(rho_indices, face_indices)]
         max_abs = float(np.max(np.abs(sampled_flux)))
         arrows = np.zeros_like(sampled_flux) if max_abs == 0 else arrow_length * sampled_flux / max_abs
         quiver.set_UVC(np.zeros_like(arrows.T), arrows.T)
@@ -308,7 +267,6 @@ def _(export_form, selected_run, selected_run_path):
         elif not prefix:
             export_result = mo.md("Please enter a file-name prefix.")
         else:
-            phi, psi, face_flux, z_face = load_animation_data(selected_run_path)
             heatmap_path, animation_path = save_animations(
                 output_dir=Path(directory_entries[0].path),
                 prefix=prefix,
@@ -316,10 +274,6 @@ def _(export_form, selected_run, selected_run_path):
                 frames_per_second=int(values["fps"]),
                 requested_frames=int(values["frame_count"]),
                 run=selected_run,
-                phi=phi,
-                psi=psi,
-                face_flux=face_flux,
-                z_face=z_face,
             )
             export_result = mo.md(
                 f"Saved:\n\n- `{heatmap_path}`\n- `{animation_path}`"

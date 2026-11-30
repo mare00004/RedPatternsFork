@@ -34,7 +34,7 @@ with app.setup:
         read_progress,
     )
     from red_patterns.runs import RunData, get_rbc_cmap, plot_psi
-    from sweep import run_one
+    from red_patterns.sim import command_for_inputs, write_run_inputs
 
 
     _sample_jsonl = REPO_ROOT / "data" / "runs.jsonl"
@@ -44,7 +44,7 @@ with app.setup:
         else '{"run_id":"r000001","variant":"taylor","N":256,"T":1000.0,'
         '"DT":0.001,"storeTime":1.0,"gradient":"linear",'
         '"phi":{"mode":"generate","params":{"psi_avg":0.02,"N":256,"wing_z":32,"wing_r":32,'
-        '"rho_center":1100.0,"rho_span":30.0,"dz":0.000267651,'
+        '"rho_center":1100.0,"rho_span":30.0,"dz":0.0002734375,'
         '"phi_type":"homogeneous"}},"NU":-2.832638e-32,'
         '"MU":-4.4684449999999995e-39}'
     )
@@ -174,32 +174,10 @@ def cell_run(run_payload, ui_binary, ui_run_button):
         run_md = mo.md("Select a simulation binary first.")
     else:
         work_dir = Path(tempfile.mkdtemp(prefix="jsonl_test_"))
-        phi_path = work_dir / "phi.h5"
-        kernel_path = (
-            work_dir / "kernel.h5" if isinstance(run_payload, ConvRun) else None
-        )
-
-        phi_field = phi_field_from_params(run_payload.phi.params)
-        phi_result = phi_field.compute()
-        phi_field.write_phi_h5(phi_path, phi_result)
-
-        if isinstance(run_payload, ConvRun):
-            from red_patterns.kernel import compute_kernel, write_kernel_h5
-
-            kernel_config = run_one.kernel_config_from_params(
-                run_payload.kernel.params, kernel_path
-            )
-            kernel_result = compute_kernel(kernel_config)
-            write_kernel_h5(kernel_path, kernel_result, kernel_config)
-
+        inputs = write_run_inputs(run_payload, work_dir)
+        phi_result = phi_field_from_params(run_payload.phi.params).compute()
         binary = Path(ui_binary.value[0].path)
-        cli = run_one.cli_args_from_payload(
-            run=run_payload,
-            binary_path=binary,
-            out_dir=work_dir,
-            phi_path=phi_path,
-            kernel_path=kernel_path,
-        )
+        cli = command_for_inputs(inputs, binary=binary, output=work_dir)
         (work_dir / "command.txt").write_text(shlex.join(cli), encoding="utf-8")
 
         progress = mo.ui.anywidget(

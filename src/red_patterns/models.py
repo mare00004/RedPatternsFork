@@ -18,7 +18,6 @@ _DEFAULT_N = 256
 _DEFAULT_WING = 30
 _DEFAULT_RHO_CENTER = 1100.0
 _DEFAULT_RHO_SPAN = 30.0
-_DEFAULT_DZ = 0.000267651
 _DEFAULT_PSI_AVG = 0.02
 
 
@@ -31,7 +30,7 @@ class PhiParamsBase(BaseModel):
     discriminated-union tag.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     psi_avg: Annotated[float, Field(ge=0)]
     N: Annotated[int, Field(ge=3)] = _DEFAULT_N
@@ -39,7 +38,7 @@ class PhiParamsBase(BaseModel):
     wing_r: Annotated[int, Field(ge=0)] = _DEFAULT_WING
     rho_center: float = _DEFAULT_RHO_CENTER
     rho_span: Annotated[float, Field(gt=0)] = _DEFAULT_RHO_SPAN
-    dz: Annotated[float, Field(gt=0)] = _DEFAULT_DZ
+    dz: Annotated[float, Field(gt=0)] = Field(default_factory=lambda data: 0.07 / data["N"])
 
     @model_validator(mode="after")
     def validate_active_domain(self) -> "PhiParamsBase":
@@ -168,7 +167,7 @@ PHI_PARAMS_ADAPTER: TypeAdapter[PhiParams] = TypeAdapter(PhiParams)
 class KernelParamsBase(BaseModel):
     """Common, validated parameters for a generated convolution kernel."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     kernel_type: KernelType
     kernel_n: int
@@ -250,14 +249,14 @@ KERNEL_PARAMS_ADAPTER: TypeAdapter[KernelParams] = TypeAdapter(KernelParams)
 class GenerateParams(BaseModel):
     """Nested ``{"mode": "generate", "params": {...}}`` block (kernel / generic)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     mode: Literal["generate"] = "generate"
     params: dict[str, Any] = Field(default_factory=dict)
 
 
 class KernelGenerateParams(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     mode: Literal["generate"] = "generate"
     params: KernelParams
@@ -270,7 +269,7 @@ class PhiGenerateParams(BaseModel):
     :data:`PhiParams` discriminated union on ``phi_type``.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     mode: Literal["generate"] = "generate"
     params: PhiParams
@@ -279,7 +278,7 @@ class PhiGenerateParams(BaseModel):
 class BaseRun(BaseModel):
     """Fields common to every simulation run payload."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     run_id: str = ""
     variant: Variant
@@ -289,6 +288,7 @@ class BaseRun(BaseModel):
     storeTime: float
     gradient: Gradient
     phi: PhiGenerateParams
+    store_fields: tuple[Literal["phi", "psi", "percoll", "face-flux", "face-velocity"], ...] = ("phi", "psi", "percoll")
 
 
 class TaylorRun(BaseRun):

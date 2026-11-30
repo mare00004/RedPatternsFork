@@ -81,7 +81,7 @@ __global__ void CuKernelGradLinearFull(double *p) {
 
     const double dz = d_cfg.run.DZ;
     const double z = (double)idx * dz;
-    p[idx] = P0 - p_func(z - d_cfg.run.wingL);
+    p[idx] = 1115.0 - 30.0 * z / d_cfg.run.sysL;
 }
 
 /*********

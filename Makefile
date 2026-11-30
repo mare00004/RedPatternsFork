@@ -5,7 +5,7 @@ KERNEL_CLI := uv run analysis/kernel.py export
 # phi defaults
 PHI_N      := 256
 PHI_WING   := 30
-PHI_DZ     := 0.000267651
+PHI_DZ     := 0.0002734375
 PHI_RHO_C  := 1100.0
 PHI_RHO_S  := 30.0
 GAUSS_MU   := 1100.0
@@ -16,7 +16,7 @@ K_CLOSURE  := force
 K_PAIRDIST := nearest-neighbor
 K_SIGMA    := 5.6e-6
 K_N        := 31
-K_DZ       := 2.66614256e-4
+K_DZ       := $(PHI_DZ)
 K_SUBDIV   := 256
 K_G0       := 4.0e7
 K_NN_D     := 6.585467201064237e-6

@@ -29,17 +29,13 @@ def _():
     mo.md(r"""
     # Local ±ε single-mode or seeded multimode growth experiment
 
-    In `workbench.py`, choose **Perturbed Linear Gradient Diagonal** phi,
-    a seed, an inclusive mode range, and **+ε in metres** (including `1e-12`).
-    Repeat with **−ε**, keeping **the same seed, mode range and all other settings**.
-    For a deterministic single mode, use **Single-mode Linear Gradient Diagonal**
-    and enter that mode as both range endpoints below.
-    Use **linear-full** gradient and set
-    **wing_z = wing_r = 0** for a full-domain DCT-II cosine. Run locally,
-    keep the output path, then run again with **−ε** and identical settings.
-    Workbench creates a separate temporary directory for each run; copy these
-    directories somewhere permanent if you want to keep them.
-    Select **Phi and psi** storage if you also want δφ snapshots below.
+    In the workbench choose `perturbed_linear_full_ridge` with the
+    `linear-full` gradient. Enter `seed`, `epsilon` in metres, `mode_min` and
+    `mode_max` in the distribution parameters. Use zero wings for the
+    full-domain cosine transform. Run once at +ε and once at −ε, choosing
+    separate output directories and the same seed. For a deterministic mode
+    choose `single_mode_linear_full_ridge` with `amplitude` and `mode_number`.
+    Save φ and ψ to inspect δφ snapshots.
     Store enough early frames (at least eight) to resolve the growth.
 
     Pick the two local `run.h5` files below; no catalog, sweep, server, or
@@ -124,7 +120,7 @@ def _(band_max, epsilon_ui, excited_modes, negative, positive, seed):
           f"Estimated roundoff floor: **{numerical_floor:.3g}**. "
           "Grids, saved times, solver DT and saved dynamics are checked. "
           f"Declared seeded band: **{excited_modes[0]}–{excited_modes[-1]}**, seed **{seed}**. "
-          "Confirm epsilon, seed, mode range, wings and base phi: run files do not retain all generator parameters.")
+          "Check ε, seed, mode range, wings and base φ against the embedded run specifications.")
     return coefficients, delta_psi, numerical_floor, time
 
 

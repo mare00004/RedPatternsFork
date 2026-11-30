@@ -18,7 +18,7 @@ __global__ void CuKernelInte(double *phi, double *psi) {
         sum += phi[k * d_cfg.run.N + i];
     }
 
-    psi[i] = sum;
+    psi[i] = d_cfg.run.DR * sum;
 }
 
 __device__ __forceinline__ int clampCellIndex(int idx, int N) {

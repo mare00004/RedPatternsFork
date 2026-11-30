@@ -220,7 +220,7 @@ def test_notebook_hdf5_reader_preserves_perturbations_below_float32_precision(tm
 
     import h5py
 
-    notebook_path = Path(__file__).resolve().parents[1] / "analysis/analyze_linear_growth.py"
+    notebook_path = Path(__file__).resolve().parents[1] / "analysis/studies/analyze_linear_growth.py"
     spec = importlib.util.spec_from_file_location("linear_growth_notebook", notebook_path)
     notebook = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(notebook)
@@ -228,6 +228,7 @@ def test_notebook_hdf5_reader_preserves_perturbations_below_float32_precision(tm
     psi[-1, 2] += 1e-11
     path = tmp_path / "run.h5"
     with h5py.File(path, "w") as handle:
+        handle.attrs["format_version"] = 2
         handle["time"] = np.arange(5, dtype=float)
         handle["coords/z"] = np.arange(4, dtype=float)
         handle["fields/psi"] = psi
@@ -296,7 +297,7 @@ def test_notebook_compares_dynamics_independently_of_initial_conditions():
     import importlib.util
     from pathlib import Path
 
-    path = Path(__file__).resolve().parents[1] / "analysis/analyze_linear_growth.py"
+    path = Path(__file__).resolve().parents[1] / "analysis/studies/analyze_linear_growth.py"
     spec = importlib.util.spec_from_file_location("dynamic_modes_notebook", path)
     notebook = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(notebook)

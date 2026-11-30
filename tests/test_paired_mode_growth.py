@@ -20,7 +20,7 @@ def test_displaced_ridge_pair_dominantly_excites_chosen_dct_mode():
         ))
         fields.append(phi_field_from_params(params).compute().phi_values)
     response = (fields[0] - fields[1]) / (2 * epsilon)
-    c = dct(response.sum(axis=0), type=2, norm="ortho")
+    c = dct((30 / 63) * response.sum(axis=0), type=2, norm="ortho")
     assert abs(c[7]) > 0.01
     # Finite conservative remapping can generate harmonics; its infinitesimal
     # marginal tends to -C * xi'(z), with the expected negative cosine sign.

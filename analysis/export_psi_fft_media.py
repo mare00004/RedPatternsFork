@@ -20,6 +20,8 @@ with app.setup:
     from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
 
     from red_patterns import RunData, get_rbc_cmap
+    from red_patterns.measurements import fourier_spectrum
+    from red_patterns.plots import psi_map
 
 
 @app.cell(hide_code=True)
@@ -68,15 +70,8 @@ def _(run_picker):
 @app.function
 def fft_amplitude(psi, z_cm):
     """Return non-DC spatial rFFT amplitudes and frequencies in cm^-1."""
-    if psi.shape[1] < 2:
-        raise ValueError("At least two z points are required for the FFT.")
-    dz_cm = float(z_cm[1] - z_cm[0])
-    if dz_cm <= 0.0:
-        raise ValueError("The z coordinate must be strictly increasing.")
-    delta_psi = psi - psi.mean(axis=1, keepdims=True)
-    coefficients = np.fft.rfft(delta_psi, axis=1)
-    frequencies = np.fft.rfftfreq(psi.shape[1], d=dz_cm)
-    return np.abs(coefficients[:, 1:]), frequencies[1:]
+    spectrum = fourier_spectrum(z_cm / 100, psi)
+    return np.abs(spectrum.coefficients), 0.01 / spectrum.wavelength_m
 
 
 @app.function
@@ -95,18 +90,8 @@ def make_psi_fft_figure(*, psi, time, z_cm, log_fft):
         constrained_layout=True,
         height_ratios=(1, 1),
     )
-    psi_image = psi_ax.imshow(
-        100.0 * psi.T,
-        origin="lower",
-        aspect="auto",
-        interpolation="nearest",
-        cmap=get_rbc_cmap(),
-        vmin=0.0,
-        vmax=100.0,
-        extent=(time[0], time[-1], z_cm[0], z_cm[-1]),
-    )
-    figure.colorbar(psi_image, ax=psi_ax, label=r"$\psi$ [%]")
-    psi_ax.set(ylabel=r"$z$ [cm]", title=r"$\psi(z,t)$")
+    psi_image = psi_map(psi_ax, time, z_cm / 100, psi, cmap=get_rbc_cmap(), vmin=0, vmax=1)
+    figure.colorbar(psi_image, ax=psi_ax, label="ψ")
 
     mode_colormap = plt.get_cmap("viridis")
     mode_scale = max(1, int(mode_numbers[-1] - mode_numbers[0]))
@@ -199,18 +184,9 @@ def save_psi_fft_animation(
     )
     fft_time_cursor = spectrum_ax.axvline(time[first_frame], color="white", linewidth=1.5)
 
-    heatmap = heatmap_ax.imshow(
-        100.0 * psi.T,
-        origin="lower",
-        aspect="auto",
-        interpolation="nearest",
-        cmap=get_rbc_cmap(),
-        vmin=0.0,
-        vmax=100.0,
-        extent=(time[0], time[-1], z_cm[0], z_cm[-1]),
-    )
-    figure.colorbar(heatmap, ax=heatmap_ax, label=r"$\psi$ [%]", pad=0.02)
-    heatmap_ax.set(xlabel=r"$t$ [s]", ylabel=r"$z$ [cm]", title=r"$\psi(z,t)$")
+    heatmap = psi_map(heatmap_ax, time, z_cm / 100, psi, cmap=get_rbc_cmap(), vmin=0, vmax=1)
+    figure.colorbar(heatmap, ax=heatmap_ax, label="ψ")
+
     time_cursor = heatmap_ax.axvline(time[first_frame], color="white", linewidth=1.5)
 
     def update_animation(frame_index):

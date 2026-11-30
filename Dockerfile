@@ -81,7 +81,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 ARG IMAGE_REVISION=unknown
 
 # uv-managed Python runtime for sweep orchestration inside the container.
-COPY --from=ghcr.io/astral-sh/uv:0.11.24 /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /uvx /bin/
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
@@ -98,9 +98,10 @@ COPY src/red_patterns /opt/red-patterns/src/red_patterns
 COPY src/sweep /opt/red-patterns/src/sweep
 WORKDIR /opt/red-patterns
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --only-group sweep \
+    uv sync --locked --only-group analysis \
  && uv pip install --no-deps . \
  && /opt/red-patterns/.venv/bin/python -c "import h5py, numpy, pydantic, red_patterns, sweep; assert pydantic.VERSION.startswith('2'), pydantic.VERSION" \
+ && /opt/red-patterns/.venv/bin/red-patterns-analyze --help \
  && printf '%s\n' "$IMAGE_REVISION" > /opt/red-patterns/image-revision
 
 # Copy the executable
@@ -109,6 +110,7 @@ COPY --from=build /opt/red-patterns/bin/red-patterns /bin/red-patterns
 # Copy HDF5 install tree from the build stage into the runtime image
 COPY --from=build /opt/hdf5 /opt/hdf5
 
+ENV PATH=/opt/red-patterns/.venv/bin:$PATH
 ENV LD_LIBRARY_PATH=/opt/hdf5/lib:$LD_LIBRARY_PATH
 
 CMD ["/bin/bash"]

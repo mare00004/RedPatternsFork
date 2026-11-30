@@ -40,6 +40,7 @@ import h5py
 import numpy as np
 from numpy.typing import NDArray
 
+from .formats import FORMAT_VERSION, require_version
 from .models import (
     PHI_PARAMS_ADAPTER,
     GaussianBlobPhiParams,
@@ -69,7 +70,7 @@ DEFAULT_WING = 30 + 2
 DEFAULT_RHO_CENTER = 1100.0
 DEFAULT_RHO_SPAN = 30.0
 DEFAULT_RHO_RANGE = 5.0
-DEFAULT_DZ = 0.000267651 / 2.0
+DEFAULT_DZ = 0.07 / DEFAULT_N
 DEFAULT_PSI_AVG = 0.02
 DEFAULT_GAUSSIAN_MU = 1100.0
 DEFAULT_GAUSSIAN_SIGMA = 4.0
@@ -164,7 +165,7 @@ def phi_smooth_homogeneous(
         idx_start = right_edge_idx + 1
         profile[idx_start : idx_start + n_right] = 0.5 * (1 + np.cos(np.pi * x))
 
-    return (psi_avg * profile[:, np.newaxis] * np.ones(N_z)).astype(np.float64)
+    return renormalize_phi(profile[:, np.newaxis] * np.ones(N_z), rho, z, psi_avg, 0)
 
 
 def perturb_phi_z(
@@ -194,6 +195,8 @@ def perturb_phi_z(
     )
 
     psi = phi_active.sum(axis=0)
+    if not np.any(psi):
+        return result
     eta -= np.average(eta, weights=psi)
     eta /= np.sqrt(np.mean(eta**2))
     result[:, active] *= 1.0 + amplitude * eta[np.newaxis, :]
@@ -224,8 +227,8 @@ def phi_homogeneous(rho: Array1F, z: Array1F, psi_avg: float) -> Array2F:
     r"""$\varphi(\rho, z) = \langle \psi \rangle / L_\rho$ (normalized)."""
     N_rho = rho.shape[0]
     N_z = z.shape[0]
-    rho_len = rho[-1] - rho[0]
-    return (psi_avg / rho_len) * np.ones((N_rho, N_z), dtype=np.float32)
+    rho_len = N_rho * (rho[1] - rho[0])
+    return (psi_avg / rho_len) * np.ones((N_rho, N_z), dtype=np.float64)
 
 
 def phi_gaussian(
@@ -236,13 +239,8 @@ def phi_gaussian(
     sigma: float,
 ) -> Array2F:
     r"""Gaussian-in-$\rho$ field scaled by ``psi_avg`` (normalized)."""
-    N_z = z.shape[0]
-    radial_profile = (
-        psi_avg
-        * (1 / np.sqrt(2 * np.pi * sigma**2))
-        * np.exp(-((rho - mu) ** 2) / (2.0 * sigma**2))
-    )
-    return radial_profile[:, np.newaxis] * np.ones(N_z)
+    profile = np.exp(-0.5 * ((rho - mu) / sigma)**2)
+    return renormalize_phi(profile[:, None] * np.ones(len(z)), rho, z, psi_avg, 0)
 
 
 def phi_gaussian_blob(
@@ -255,10 +253,9 @@ def phi_gaussian_blob(
     sigma_z: float,
 ) -> Array2F:
     r"""2D Gaussian blob in $(\rho, z)$ scaled by ``psi_avg``."""
-    norm = psi_avg / (2.0 * np.pi * sigma_rho * sigma_z)
     rho_part = np.exp(-((rho - mu_rho) ** 2) / (2.0 * sigma_rho**2))
     z_part = np.exp(-((z - mu_z) ** 2) / (2.0 * sigma_z**2))
-    return (norm * rho_part[:, np.newaxis] * z_part[np.newaxis, :]).astype(np.float64)
+    return renormalize_phi(rho_part[:, None] * z_part, rho, z, psi_avg, 0)
 
 
 def phi_single_bin(
@@ -267,10 +264,10 @@ def phi_single_bin(
     psi_avg: float,
     bin_idx: int,
 ) -> Array2F:
-    r"""Delta-function-like ridge: ``psi_avg`` at one rho bin, zero elsewhere."""
+    r"""Place the entire marginal in one density bin of width Δρ."""
     N_rho, N_z = rho.shape[0], z.shape[0]
     phi = np.zeros((N_rho, N_z), dtype=np.float64)
-    phi[bin_idx, :] = psi_avg
+    phi[bin_idx, :] = psi_avg / (rho[1] - rho[0])
     return phi
 
 
@@ -286,7 +283,7 @@ def phi_linear_full_ridge(
 
     CUDA evaluates the physical Percoll density at faces, from ``1115`` to
     ``1085`` g/L along the flipped z axis. This generator evaluates the same
-    linear profile at cell centers, shifts it by ``rho_center``, and places
+    fixed liquid profile at cell centers and places
     each column in the nearest exported rho bin.
     """
     N_rho, N_z = rho.shape[0], z.shape[0]
@@ -296,7 +293,7 @@ def phi_linear_full_ridge(
     # With Q = p_fluid - p0 and z at cell centers, the simulator's full-domain
     # geometry yields this neutral-buoyancy density for each z index.
     z_indices = np.arange(N_z, dtype=np.float64)
-    gradient_rho = rho_center + 15.0 - 30.0 * (z_indices + 0.5) / N_z
+    gradient_rho = 1115.0 - 30.0 * (z_indices + 0.5) / N_z
     insertion = np.searchsorted(rho, gradient_rho, side="left")
     upper = np.clip(insertion, 0, N_rho - 1)
     lower = np.clip(insertion - 1, 0, N_rho - 1)
@@ -307,7 +304,7 @@ def phi_linear_full_ridge(
     )
 
     phi = np.zeros((N_rho, N_z), dtype=np.float64)
-    phi[rho_indices, np.arange(N_z)] = psi_avg
+    phi[rho_indices, np.arange(N_z)] = psi_avg / (rho[1] - rho[0])
     return phi
 
 
@@ -417,24 +414,10 @@ def phi_perturbed_linear_full_gaussian_ridge(
     dz = float(z[1] - z[0])
     length = N_z * dz
     z_cell = (np.arange(N_z, dtype=np.float64) + 0.5) * dz
-    rho_equilibrium = rho_center + 15.0 - 30.0 * z_cell / length
-    insertion = np.searchsorted(rho, rho_equilibrium, side="left")
-    upper = np.clip(insertion, 0, N_rho - 1)
-    lower = np.clip(insertion - 1, 0, N_rho - 1)
-    rho_indices = np.where(
-        np.abs(rho[lower] - rho_equilibrium)
-        <= np.abs(rho[upper] - rho_equilibrium),
-        lower,
-        upper,
-    )
-
-    gaussian_weights = (
-        psi_avg
-        / (np.sqrt(2.0 * np.pi) * gaussian_sigma)
-        * np.exp(-((rho_equilibrium - gaussian_mu) ** 2) / (2.0 * gaussian_sigma**2))
-    )
-    phi_0 = np.zeros((N_rho, N_z), dtype=np.float64)
-    phi_0[rho_indices, np.arange(N_z)] = gaussian_weights
+    rho_equilibrium = 1115.0 - 30.0 * z_cell / length
+    weights = np.exp(-0.5 * ((rho_equilibrium - gaussian_mu) / gaussian_sigma)**2)
+    phi_0 = phi_linear_full_ridge(rho, z, 1.0, rho_center) * weights
+    phi_0 = renormalize_phi(phi_0, rho, z, psi_avg, 0)
 
     return _remap_phi_z_by_displacement(
         phi_0,
@@ -474,11 +457,13 @@ def renormalize_phi(phi, rho, z, psi_avg, wing_z):
     z_start = wing_z
     z_end = N_z - wing_z
     n_z_eff = z_end - z_start  # N_z - 2*(wing+2)
-    psi_profile = phi.sum(axis=0)
+    psi_profile = (rho[1] - rho[0]) * phi.sum(axis=0)
     current_avg = psi_profile[z_start:z_end].sum() / n_z_eff
 
     if current_avg > 0:
         return phi * (psi_avg / current_avg)
+    if psi_avg > 0:
+        raise ValueError("Cannot normalize a positive concentration on empty density support.")
     return phi.copy()
 
 
@@ -487,7 +472,7 @@ def build_phi_axes(
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Builds the following two axis
-        `z := [0, (N-1) * dz]`   (system size ≈ 0.07 m)
+        `z := [dz/2, (N-1/2) * dz]`   (system size ≈ 0.07 m)
         `rho := [rho_center - rho_span / 2.0, rho_center + rho_span / 2.0]`
     with N points each.
     """
@@ -497,7 +482,7 @@ def build_phi_axes(
         N,
         dtype=np.float64,
     )
-    z = np.linspace(0.0, (N - 1) * dz, N, dtype=np.float64)
+    z = (np.arange(N, dtype=np.float64) + 0.5) * dz
     return rho, z
 
 
@@ -580,7 +565,7 @@ class PhiField(ABC):
         """
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         """Return this distribution's controls for a nested Marimo dictionary."""
         return {}
 
@@ -651,7 +636,13 @@ class PhiField(ABC):
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
+        if output_path.exists():
+            with h5py.File(output_path, "r") as previous:
+                require_version(previous)
+                if "phi/values" not in previous:
+                    raise ValueError(f"{output_path} already contains a different type of result")
         with h5py.File(str(output_path), "w") as f:
+            f.attrs["format_version"] = FORMAT_VERSION
             group = f.create_group("phi")
             _ = group.create_dataset(
                 "values", data=np.asarray(result.phi_values, dtype=np.float64)
@@ -660,6 +651,9 @@ class PhiField(ABC):
                 "rho", data=np.asarray(result.rho, dtype=np.float64)
             )
             _ = group.create_dataset("z", data=np.asarray(result.z, dtype=np.float64))
+            group["values"].attrs["units"] = "m3/kg"
+            group["rho"].attrs["units"] = "kg/m3"
+            group["z"].attrs["units"] = "m"
             group.attrs["N"] = int(self.N)
             group.attrs["PSI"] = float(self.psi_avg)
             group.attrs["wing_z"] = int(self.wing_z)
@@ -742,7 +736,7 @@ class GaussianPhi(PhiField):
         parser.add_argument("--gaussian-sigma", type=float, default=argparse.SUPPRESS)
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         import marimo as mo
 
         return {
@@ -838,11 +832,11 @@ class GaussianBlobPhi(GaussianPhi):
         )
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         import marimo as mo
 
         return {
-            **super().make_ui_controls(),
+            **super().make_ui_controls(n=n),
             "gaussian_blob_mu_z": mo.ui.number(
                 start=0.0,
                 stop=1.0,
@@ -924,7 +918,7 @@ class SmoothHomogeneousPhi(PhiField):
         parser.add_argument("--rho-range", type=float, default=argparse.SUPPRESS)
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         import marimo as mo
 
         return {
@@ -999,11 +993,11 @@ class PerturbedSmoothHomogeneousPhi(SmoothHomogeneousPhi):
         )
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         import marimo as mo
 
         return {
-            **super().make_ui_controls(),
+            **super().make_ui_controls(n=n),
             "seed": mo.ui.number(start=0, stop=100, step=1, value=0, label="Seed"),
             "amplitude": mo.ui.number(
                 start=0, stop=1, step=1e-6, value=1e-3, label="Amplitude"
@@ -1073,16 +1067,20 @@ class SingleModeSmoothHomogeneousPhi(SmoothHomogeneousPhi):
         parser.add_argument("--mode-number", type=int, default=argparse.SUPPRESS)
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         import marimo as mo
 
         return {
-            **super().make_ui_controls(),
+            **super().make_ui_controls(n=n),
             "amplitude": mo.ui.number(
                 start=-1, stop=1, step=1e-6, value=1e-3, label="Amplitude"
             ),
             "mode_number": mo.ui.number(
-                start=0, stop=1023, step=1, value=1, label="Mode number"
+                start=0,
+                stop=1023 if n is None else n - 1,
+                step=1,
+                value=1,
+                label="Mode number",
             ),
         }
 
@@ -1134,15 +1132,15 @@ class SingleBinPhi(PhiField):
         parser.add_argument("--single-bin-idx", type=int, default=argparse.SUPPRESS)
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         import marimo as mo
 
         return {
             "single_bin_idx": mo.ui.number(
                 start=0,
-                stop=1023,
+                stop=1023 if n is None else n - 1,
                 step=1,
-                value=DEFAULT_SINGLE_BIN_IDX,
+                value=DEFAULT_SINGLE_BIN_IDX if n is None else n // 2,
                 label="ρ bin index",
             )
         }
@@ -1159,7 +1157,7 @@ class SingleBinPhi(PhiField):
 
     @classmethod
     def type_description(cls) -> str:
-        return r"$\varphi(\rho_i,z)=\langle\psi\rangle$ for one ρ bin"
+        return r"$\varphi(\rho_i,z)=\langle\psi\rangle/\Delta\rho$ for one ρ bin"
 
 
 class LinearFullRidgePhi(PhiField):
@@ -1243,7 +1241,7 @@ class SingleModeLinearFullRidgePhi(LinearFullRidgePhi):
         )
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         import marimo as mo
 
         return {
@@ -1255,7 +1253,11 @@ class SingleModeLinearFullRidgePhi(LinearFullRidgePhi):
                 label="Displacement amplitude [m]",
             ),
             "mode_number": mo.ui.number(
-                start=1, stop=1023, step=1, value=1, label="Mode number (nπ/L)"
+                start=1,
+                stop=1023 if n is None else n - 1,
+                step=1,
+                value=1,
+                label="Mode number (nπ/L)",
             ),
         }
 
@@ -1374,9 +1376,10 @@ class PerturbedLinearFullRidgePhi(LinearFullRidgePhi):
         )
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         import marimo as mo
 
+        max_mode = 1023 if n is None else n - 1
         return {
             "epsilon": mo.ui.number(
                 start=-1e-2,
@@ -1394,16 +1397,16 @@ class PerturbedLinearFullRidgePhi(LinearFullRidgePhi):
             ),
             "mode_min": mo.ui.number(
                 start=1,
-                stop=1023,
+                stop=max_mode,
                 step=1,
                 value=DEFAULT_PERTURBATION_MODE_MIN,
                 label="Minimum mode (nπ/L)",
             ),
             "mode_max": mo.ui.number(
                 start=1,
-                stop=1023,
+                stop=max_mode,
                 step=1,
-                value=DEFAULT_PERTURBATION_MODE_MAX,
+                value=min(DEFAULT_PERTURBATION_MODE_MAX, max_mode),
                 label="Maximum mode (nπ/L)",
             ),
         }
@@ -1539,9 +1542,10 @@ class PerturbedLinearFullGaussianRidgePhi(PhiField):
         )
 
     @classmethod
-    def make_ui_controls(cls) -> dict[str, Any]:
+    def make_ui_controls(cls, *, n: int | None = None) -> dict[str, Any]:
         import marimo as mo
 
+        max_mode = 1023 if n is None else n - 1
         return {
             "gaussian_mu": mo.ui.number(
                 start=0.0,
@@ -1573,16 +1577,16 @@ class PerturbedLinearFullGaussianRidgePhi(PhiField):
             ),
             "mode_min": mo.ui.number(
                 start=1,
-                stop=1023,
+                stop=max_mode,
                 step=1,
                 value=DEFAULT_PERTURBATION_MODE_MIN,
                 label="Minimum mode (nπ/L)",
             ),
             "mode_max": mo.ui.number(
                 start=1,
-                stop=1023,
+                stop=max_mode,
                 step=1,
-                value=DEFAULT_PERTURBATION_MODE_MAX,
+                value=min(DEFAULT_PERTURBATION_MODE_MAX, max_mode),
                 label="Maximum mode (nπ/L)",
             ),
         }
@@ -1674,7 +1678,7 @@ def build_export_parser(prog: str = "phi export") -> argparse.ArgumentParser:
     )
     parser.add_argument("--rho-center", type=float, default=DEFAULT_RHO_CENTER)
     parser.add_argument("--rho-span", type=float, default=DEFAULT_RHO_SPAN)
-    parser.add_argument("--dz", type=float, default=DEFAULT_DZ)
+    parser.add_argument("--dz", type=float)
     for field_cls in PHI_FIELD_TYPES.values():
         field_cls.add_parser_arguments(parser)
     return parser
@@ -1685,6 +1689,8 @@ def validate_export_namespace(
 ) -> PhiField:
     """Validate a CLI payload through the same Pydantic union as sweeps."""
     payload = {key: value for key, value in vars(args).items() if key != "output"}
+    if payload.get("dz") is None:
+        payload["dz"] = 0.07 / payload["N"]
     try:
         params = PHI_PARAMS_ADAPTER.validate_python(payload)
         field = phi_field_from_params(params)
@@ -1829,6 +1835,6 @@ def plot_phi(result: PhiResult):
     )
     ax.set_xlabel("$z$ [m]")
     ax.set_ylabel(r"$\rho$ [g/L]")
-    fig.colorbar(im, ax=ax, label=r"$\phi$")
+    fig.colorbar(im, ax=ax, label=r"$\phi$ [m³/kg]")
     ax.set_title(r"$\varphi(\rho, z)$")
     return fig

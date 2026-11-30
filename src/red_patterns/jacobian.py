@@ -1,7 +1,7 @@
-"""Float64 Taylor FVM RHS and its classical Jacobian in stored populations.
+"""Float64 Taylor FVM RHS and its classical Jacobian in physical density-resolved volume fractions.
 
 Source: CuKernelInte, CuKernelTaylFace, CuKernelComputeFluxFVM in
-src/cuda_kernel.cu. U[j, i] already includes density-bin quadrature; psi=sum_j U.
+src/cuda_kernel.cu. psi[i] = drho * sum_j phi[j,i].
 This is the semidiscrete operator, before Euler stepping and CFL rejection.
 """
 
@@ -18,10 +18,12 @@ class TaylorFVM:
     mu: float = -4e-37
     alpha: float = 0.0
     beta: float = 7.4e23
+    rho_center: float = 1100.0
+    rho_span: float = 30.0
 
     def __post_init__(self):
-        if self.n < 2 or self.length <= 0:
-            raise ValueError("Need n >= 2 and positive domain length")
+        if self.n < 2 or self.length <= 0 or self.rho_span <= 0:
+            raise ValueError("Need n >= 2 and positive spatial and density spans")
 
     @property
     def h(self):
@@ -29,7 +31,7 @@ class TaylorFVM:
 
     @property
     def rho(self):
-        return np.linspace(1085.0, 1115.0, self.n)
+        return np.linspace(self.rho_center-self.rho_span/2, self.rho_center+self.rho_span/2, self.n)
 
     @property
     def z(self):
@@ -53,10 +55,14 @@ class TaylorFVM:
         return (self.nu / (24 * self.h) * (a - 27*b + 27*c - d)
                 + self.mu / self.h**3 * (d - 3*c + 3*b - a))
 
+    @property
+    def drho(self):
+        return self.rho[1] - self.rho[0]
+
     def velocity(self, u):
         p_face = self.percoll[1:-1]
         return (-self.alpha * (self.rho[:, None] - p_face)
-                - self.beta * self.interaction(np.asarray(u, dtype=np.float64).sum(axis=0)))
+                - self.beta * self.interaction(self.drho * np.asarray(u, dtype=np.float64).sum(axis=0)))
 
     def flux(self, u):
         u = np.asarray(u, dtype=np.float64)
@@ -81,7 +87,7 @@ class TaylorFVM:
                 raise ValueError("No classical flux Jacobian at a zero-velocity population jump")
         up = np.where(v > 0, base[:, :-1], base[:, 1:])
         q_up = np.where(v > 0, q[:, :-1], q[:, 1:])
-        dv = -self.beta * self.interaction(q.sum(axis=0))
+        dv = -self.beta * self.interaction(self.drho * q.sum(axis=0))
         dflux = np.zeros((self.n, self.n + 1))
         dflux[:, 1:-1] = up * dv + v * q_up
         return -np.diff(dflux, axis=1) / self.h
@@ -90,7 +96,7 @@ class TaylorFVM:
 def homogeneous_state(model, psi=0.02):
     # Nonuniform density weights exercise the rank-one density coupling.
     weights = np.exp(-0.5 * ((model.rho - 1100.0) / 4.0)**2)
-    weights /= weights.sum()
+    weights /= model.drho * weights.sum()
     return np.broadcast_to(psi * weights[:, None], (model.n, model.n)).copy()
 
 
@@ -152,6 +158,8 @@ def ridge_rates(model):
     For class j the occupied cell is r=N-1-j. Every other cell flows toward r.
     Returns [j,i] eigenvalues labelled by departure cell, NOT by cosine mode.
     """
+    if model.rho_center != 1100 or model.rho_span != 30:
+        raise ValueError("Analytic ridge eigenvalues require the default 1085–1115 density axis")
     if model.alpha <= 0:
         raise ValueError("Ridge transport spectrum requires alpha > 0")
     r = (model.n - 1 - np.arange(model.n))[:, None]

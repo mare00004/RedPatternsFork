@@ -68,11 +68,10 @@ def _():
     	\langle \psi \rangle &= \frac{1}{L_z} \int_J \psi(z) d z \\
         &\approx \frac{1}{N \cdot \Delta z} \sum_j \psi_j \Delta z \\
         &\approx \frac{1}{N} \sum_j \sum_i \phi_{i,j} \Delta \rho \\
-        &= \frac{1}{N} \sum_j \sum_i \mathrm{phi[i][j]} \\
     \end{align*}
     $$
 
-    because `phi[i][j]` $:= \phi(\rho_i, z_j) \cdot \Delta \rho$ in the Simulation.
+    The simulation stores $\phi(\rho_i, z_j)$ per unit density.
                 """
             ),
             "Normalization with Wing": mo.md(
@@ -89,12 +88,12 @@ def _():
     where index $i$ runs over $\rho$ and index $j$ runs over $z$.
     This shrinks the active domain and breaks the original normalization, so $\varphi$ must be rescaled.
 
-    **Discrete implementation.** The CUDA simulation (`initPhi` in `simulations.cu`) uses a discrete, index-space normalization with no physical step-size factors. With $\psi_j := \sum_{i} \varphi_{ij}$,
+    **Discrete implementation.** The initial field uses rectangle quadrature. With $\psi_j := \Delta\rho \sum_i \varphi_{ij}$,
 
     $$
         \langle \psi \rangle := \frac{1}{N - 2\,w_z} \sum_{j=w_z}^{N-1-w_z} \psi_j = \texttt{PSI}
         \quad\Longleftrightarrow\quad
-        \sum_{i,j} \varphi_{ij} = \texttt{PSI} \cdot (N - 2\,w_z).
+        \Delta\rho \sum_{i,j} \varphi_{ij} = \texttt{PSI} \cdot (N - 2\,w_z).
     $$
 
     `renormalize_phi` rescales $\varphi$ uniformly by $\texttt{PSI} / \langle \psi \rangle$ to satisfy this.

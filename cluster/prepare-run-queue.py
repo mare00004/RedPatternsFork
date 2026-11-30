@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 from red_patterns.sweep_jobs import load_runs_jsonl, run_ids_from_runs
