@@ -4,6 +4,7 @@
 # Not every combination of CUDA_VER and Ubuntu exists!
 ARG CUDA_VER=12.8.1
 ARG HDF5_VERSION=1.14.5
+ARG UBUNTU_MIRROR=https://ftp.fau.de/ubuntu
 
 # =========================
 # Build stage
@@ -12,13 +13,15 @@ FROM nvidia/cuda:${CUDA_VER}-devel-ubuntu24.04 AS build
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG HDF5_VERSION
+ARG UBUNTU_MIRROR
 
 # SHA256 for https://support.hdfgroup.org/releases/hdf5/v1_14/v1_14_5/downloads/hdf5-1.14.5.tar.gz
 ARG HDF5_TGZ_SHA256=ec2e13c52e60f9a01491bb3158cb3778c985697131fc6a342262d32a26e58e44
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false update \
+    sed -i -E "s#^URIs: https?://(archive|security)\.ubuntu\.com/ubuntu/?#URIs: ${UBUNTU_MIRROR}#" /etc/apt/sources.list.d/ubuntu.sources \
+ && apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false --error-on=any update \
  && apt-get install -y --no-install-recommends \
     build-essential \
     cmake \
@@ -79,13 +82,15 @@ FROM nvidia/cuda:${CUDA_VER}-runtime-ubuntu24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG IMAGE_REVISION=unknown
+ARG UBUNTU_MIRROR
 
 # uv-managed Python runtime for sweep orchestration inside the container.
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /uvx /bin/
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false update \
+    sed -i -E "s#^URIs: https?://(archive|security)\.ubuntu\.com/ubuntu/?#URIs: ${UBUNTU_MIRROR}#" /etc/apt/sources.list.d/ubuntu.sources \
+ && apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false --error-on=any update \
  && apt-get install -y --no-install-recommends \
     python3 \
  && rm -rf /var/lib/apt/lists/*

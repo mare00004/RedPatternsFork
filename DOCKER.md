@@ -23,6 +23,11 @@ Build locally:
 sudo docker build -t "$IMAGE:$TAG" .
 ```
 
+Both stages fetch Ubuntu packages from the FAU mirror over HTTPS. To use
+another mirror, pass `--build-arg UBUNTU_MIRROR=https://your-mirror/ubuntu`
+to `docker build`. The mirror must carry the Noble release, updates, backports,
+and security suites.
+
 Or use the helper script (see `build-docker.sh` for defaults/flags):
 
 ```bash
