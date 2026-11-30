@@ -1,10 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# < 1 || $# > 2 )); then
-    echo "Usage: $0 SWEEP_DIR [MARIMO_IMAGE_TAG]" >&2
+usage() {
+    echo "Usage: $0 [--port PORT] SWEEP_DIR [MARIMO_IMAGE_TAG]" >&2
     exit 2
-fi
+}
+positionals=()
+while (( $# )); do
+    case $1 in
+        --port)
+            [[ -n ${2:-} ]] || usage
+            RP_WORKER_PORT=$2
+            RP_SUBMIT_PORT=$2
+            RP_LOCAL_PORT=$2
+            shift 2 ;;
+        --) shift; positionals+=("$@"); break ;;
+        -*) usage ;;
+        *) positionals+=("$1"); shift ;;
+    esac
+done
+set -- "${positionals[@]}"
+(( $# >= 1 && $# <= 2 )) || usage
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 RP_PROJECT_DIR=$(cd -- "$script_dir/.." && pwd -P)
 RP_SWEEP=$(cd -- "$1" && pwd -P)
@@ -37,7 +53,6 @@ if [[ ! $memory_gb =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 mkdir -p -- "$RP_SWEEP/logs"
-# Marimo prints its generated access token here. mktemp creates a private directory.
 RP_SESSION_DIR=$(mktemp -d "$RP_SWEEP/logs/marimo.XXXXXXXX")
 export RP_PROJECT_DIR RP_SWEEP RP_SESSION_DIR RP_WORKER_PORT
 cd -- "$RP_SESSION_DIR"
@@ -80,8 +95,7 @@ printf '  condor_ssh_to_job -auto-retry -ssh "%s" %s\n' "$forward" "$job_id"
 submit_host=${RP_SSH_HOST:-$(id -un)@$(hostname -f)}
 echo "On your laptop, use your existing forward or run:"
 printf '  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:%s:127.0.0.1:%s %q\n' "$local_port" "$submit_port" "$submit_host"
-echo "Once Marimo starts, open http://127.0.0.1:$local_port and enter the access_token from the submit node:"
-printf '  cat %q\n' "$RP_SESSION_DIR/server.log"
+echo "Once Marimo starts, open http://127.0.0.1:$local_port on your laptop."
 echo "Opening the tunnel to job $job_id. Press Ctrl-C here to stop the notebook."
 # Give the tunnel its own process group so cleanup also closes its ssh child.
 set -m

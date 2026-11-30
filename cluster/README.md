@@ -110,7 +110,7 @@ command.
 
 ```sh
 uv sync --locked --managed-python --python 3.12
-./cluster/start-notebook-server.sh /absolute/path/to/sweep
+./cluster/start-notebook-server.sh --port 4718 /absolute/path/to/sweep
 ```
 
 The launcher submits one job, prints its ID and unique batch name
@@ -121,7 +121,9 @@ the launcher terminal open.
 On your **laptop**, reuse your usual forward to that submit port or run the
 printed `ssh -L` command. Set `RP_SSH_HOST=sic-gpu` at submission if you want
 the printed example to use that SSH alias. Once Marimo starts, open the printed
-localhost URL and enter the token from the private `server.log` on the submit node.
+localhost URL. Marimo runs with `--no-token`. SSH authenticates the laptop
+connection. Other users on the shared submit or execute node who can reach
+the loopback port can also open the editor and run code as the job user.
 
 The notebook opens with the specified sweep selected. The worker reads the
 shared HDF5 files and processes pairs serially. To test the connection, use a
@@ -129,8 +131,10 @@ small sweep first, change a fit setting, and select a pair to view its mode
 trace. To measure a larger sweep, time the initial heatmap and a refit with
 the same mode range. Notebook source edits live in job scratch.
 
-The defaults are 2 CPUs, 16 GB memory, worker port 8080 and submit/laptop port
-3718. Override memory with `RP_MEMORY_GB` and ports with `RP_WORKER_PORT`,
+Use `--port PORT` to set the worker, submit, and laptop ports together.
+Without this option the defaults are worker port 8080 and submit/laptop port
+3718. The job requests 2 CPUs and 16 GB memory. Override memory with
+`RP_MEMORY_GB` and individual ports with `RP_WORKER_PORT`,
 `RP_SUBMIT_PORT` and `RP_LOCAL_PORT`. The laptop port defaults to the submit
 port. A second positional argument selects a different published Marimo tag.
 

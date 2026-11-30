@@ -26,4 +26,4 @@ if ! "$python" -c 'import altair, marimo, matplotlib, pyarrow; from red_patterns
 fi
 cp "$RP_PROJECT_DIR/analysis/$notebook" .
 exec "$python" -m marimo edit "$notebook" --headless --no-sandbox --skip-update-check \
-    --token --host 127.0.0.1 --port "${RP_WORKER_PORT:-8080}" > "$RP_SESSION_DIR/server.log"
+    --no-token --host 127.0.0.1 --port "${RP_WORKER_PORT:-8080}" > "$RP_SESSION_DIR/server.log"
