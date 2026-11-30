@@ -13,10 +13,9 @@ with app.setup:
     import matplotlib.pyplot as plt
     import numpy as np
     import pandas as pd
-    from scipy.fft import idct
 
     from red_patterns import get_rbc_cmap
-    from red_patterns.dct_dispersion import read_run
+    from red_patterns.dct_dispersion import fit_log_mode, read_run
     from red_patterns.finite_time_stability import (
         analyze_adaptive, demo_sweep, phase_coordinates, prepare_pair, theory_overlays,
     )
@@ -128,7 +127,7 @@ def _(demo, refresh, source_picker):
     _path = Path(source_picker.value[0].path) if source_picker.value else None
     runs, saved, examples = None, None, {}
     if demo.value:
-        pairs, examples = demo_sweep()
+        pairs, examples = demo_sweep(raw_dct=False)
     elif _path is not None and _path.is_file():
         saved = pd.read_parquet(_path)
         mo.stop("growth_s_inv" not in saved, mo.md("Select a ridge-growth Parquet table."))
@@ -150,7 +149,7 @@ def _(examples, pairs, runs, saved):
         _low, _high = int(_settings.mode_min), int(_settings.mode_max)
         _max_mode = max(1, _high)
     else:
-        _max_mode = (min(d["raw"].shape[1] for d in examples.values()) - 1 if examples
+        _max_mode = (min(len(d["z"]) for d in examples.values()) - 1 if examples
                      else int(runs.N.dropna().min()) - 1)
         _low = min(_max_mode, min((p.get("mode_min", 1) for p in pairs), default=1))
         _high = min(_max_mode, max((p.get("mode_max", 1) for p in pairs), default=1))
@@ -283,7 +282,7 @@ def _(examples, fit_policy, min_samples_ui, modes, pairs, runs, saved, tolerance
     elif examples:
         _blocks = []
         for _pair in pairs:
-            _result = analyze_adaptive(examples[_pair["run_id"]], **settings)
+            _result = analyze_adaptive(examples[_pair["run_id"]], **settings, retain_fits=False)
             _blocks.append(_result["table"].assign(**({k:v for k,v in _pair.items() if k != "status"} | _result["summary"] | {
                 "seeded_mode_min": _pair["mode_min"], "seeded_mode_max": _pair["mode_max"]})))
         modal_summary = pd.concat(_blocks, ignore_index=True)
@@ -420,7 +419,7 @@ def _(contour_levels, coordinates, modes, phase_data):
 @app.cell
 def _(axis_titles, contour_levels, modal_summary, overlay_data, phase_data):
     _click = alt.selection_point(
-        name="phase_pair", fields=["nu_scaled", "mu_scaled"], toggle=False, clear="dblclick",
+        name="phase_pair", fields=["run_id"], toggle=False, clear="dblclick",
     )
     _visible = phase_data[np.isfinite(phase_data[["phase_x", "phase_y"]]).all(axis=1)]
     _omitted = len(phase_data) - len(_visible)
@@ -543,7 +542,7 @@ def _(axis_titles, contour_levels, modal_summary, overlay_data, phase_data):
                        "Cell edges lie halfway between samples and do not imply interpolation or "
                        "averaging. The seed selector separates repeated observations. Inspection uses the "
                        "selected run ID when several seeds share a cell. "
-                       "Before any selection, it shows the first loaded run.\n\n"
+                       "Choose a cell or a run from the dropdown to load its traces.\n\n"
                        f"**{_omitted} rows omitted** because these coordinates are undefined "
                        "(sign restrictions in transformed views or missing normalization metadata).\n\n"
                        + ("Requested wavelength guides without a visible growing segment: "
@@ -553,8 +552,8 @@ def _(axis_titles, contour_levels, modal_summary, overlay_data, phase_data):
                    ),
                    "All runs: summary table": mo.ui.table(phase_data, selection=None, page_size=10),
                }),
-               mo.download(phase_data.to_csv(index=False).encode(), filename="adaptive_stability.csv"),
-               mo.download(modal_summary.to_csv(index=False).encode(), filename="adaptive_sweep_modal_rates.csv",
+               mo.download(lambda: phase_data.to_csv(index=False).encode(), filename="adaptive_stability.csv"),
+               mo.download(lambda: modal_summary.to_csv(index=False).encode(), filename="adaptive_sweep_modal_rates.csv",
                            label="Download all per-mode rates and early windows")])
     return (phase_heatmap,)
 
@@ -566,7 +565,9 @@ def _(phase_heatmap, phase_data):
     mo.stop(_available.empty, mo.callout(
         "This cell has no loaded pair to inspect. See its availability status above, "
         "or click another heatmap cell.", kind="warn"))
-    pair_choice = mo.ui.dropdown(_available.run_id.tolist(), value=_available.run_id.iloc[0],
+    _has_click = bool(phase_heatmap.selections.get("phase_pair", {}).get("run_id"))
+    _default = _available.run_id.iloc[0] if _has_click or mo.app_meta().mode == "script" else None
+    pair_choice = mo.ui.dropdown(_available.run_id.tolist(), value=_default,
                                  label="Inspect pair (including repeated seeds)")
     mo.vstack([mo.md("## 4. Inspect the selected pair"), pair_choice])
     return (pair_choice,)
@@ -575,27 +576,51 @@ def _(phase_heatmap, phase_data):
 @app.cell
 def _(pair_choice):
     selected_run_id = pair_choice.value
+    mo.stop(selected_run_id is None, mo.md("Click a heatmap cell or choose a run above to load its details."))
     return (selected_run_id,)
 
 
 @app.cell
-def _(examples, selected_run_id, settings, summary):
+def _(examples, selected_run_id, summary):
+    _row = summary.loc[summary.run_id == selected_run_id].iloc[0]
     if examples:
         selected_data = examples[selected_run_id]
     else:
-        _row = summary.set_index("run_id").loc[selected_run_id]
         _paths = [_row.get("perturbed_path"), _row.get("equilibrium_path")]
         mo.stop(_row.get("pair_status", "ready") != "ready" or
                 not all(isinstance(p, str) and Path(p).is_file() for p in _paths),
                 mo.md(f"Pair traces unavailable · {_row.get('status', 'missing result file')}"))
         try:
-            selected_data = prepare_pair(*(read_run(p) for p in _paths))
+            selected_data = prepare_pair(*(read_run(p) for p in _paths), raw_dct=False)
         except (OSError, KeyError, ValueError) as _error:
             mo.stop(True, mo.md(str(_error)))
+    return (selected_data,)
+
+
+@app.cell
+def _(modal_summary, selected_data, selected_run_id, settings):
     _high = min(settings["mode_max"], len(selected_data["z"]) - 1)
     mo.stop(_high < settings["mode_min"], mo.md("Selected modes exceed this grid's resolution."))
-    selected = analyze_adaptive(selected_data, **(settings | {"mode_max": _high}))
-    return selected, selected_data
+    _rows = modal_summary.loc[(modal_summary.run_id == selected_run_id)
+                              & modal_summary["mode"].between(settings["mode_min"], _high)].sort_values("mode")
+    _columns = [
+        "mode", "wavelength_cm", "growth_s_inv", "rate_std_s_inv", "log_relative_rmse",
+        "r_squared", "fit_samples", "fit_start_s", "fit_end_s", "max_abs_log_residual",
+        "rms_log_residual", "residual_std_log", "fit_policy", "status", "window_reason",
+        "included_in_summary", "theory_rate_s_inv",
+    ]
+    # Older tables or incomplete results may lack the current fit diagnostics.
+    _summary_columns = {"fastest_mode", "fastest_wavelength_cm", "theory_fastest_mode",
+                        "theory_fastest_wavelength_cm", "theory_max_rate_s_inv", "growth_status",
+                        "max_growth_s_inv", "max_growth_mode", "resolved_modes", "unresolved_modes"}
+    if (set(_columns).union(_summary_columns).issubset(_rows)
+            and np.array_equal(_rows["mode"], np.arange(settings["mode_min"], _high + 1))
+            and _rows["fit_samples"].notna().all()
+            and _rows.iloc[0].get("saved_samples") == len(selected_data["time"])):
+        selected = dict(summary=_rows.iloc[0], table=_rows[_columns].reset_index(drop=True))
+    else:
+        selected = analyze_adaptive(selected_data, **(settings | {"mode_max": _high}), retain_fits=False)
+    return (selected,)
 
 
 @app.cell
@@ -724,7 +749,7 @@ def _(selected, selected_run_id):
             `notes` and pair `status` record loading or matching diagnostics.
             """),
         }),
-        mo.download(_table.to_csv(index=False).encode(), filename=f"{selected_run_id}_adaptive_modal_rates.csv",
+        mo.download(lambda: _table.to_csv(index=False).encode(), filename=f"{selected_run_id}_adaptive_modal_rates.csv",
                     label="Download selected pair's rates and early windows"),
     ])
     return
@@ -733,9 +758,9 @@ def _(selected, selected_run_id):
 @app.cell
 def _(selected):
     _fastest = selected["summary"]["max_growth_mode"]
+    _modes = selected["table"]["mode"].tolist()
     inspect_mode = mo.ui.slider(
-        steps=selected["modes"].tolist(),
-        value=int(_fastest) if np.isfinite(_fastest) else int(selected["modes"][0]),
+        steps=_modes, value=int(_fastest) if np.isfinite(_fastest) else _modes[0],
         label="Cosine mode m to inspect in the time trace", show_value=True,
     )
     mo.vstack([mo.md("### Inspect one mode over time\n\nChoose a mode to see its log amplitude "
@@ -753,9 +778,7 @@ def _(inspect_mode, selected_data, selected, selected_run_id):
     _z_indices = np.unique(np.linspace(
         0, len(_data["z"]) - 1, min(1200, len(_data["z"])), dtype=int,
     ))
-    # The cache retains every spatial DCT coefficient. Inverting all modes
-    # recovers the full perturbed field independently of the analysis band.
-    _psi = idct(_data["raw"][_time_indices], type=2, norm="ortho", axis=1)[:, _z_indices]
+    _psi = _data["psi"][np.ix_(_time_indices, _z_indices)]
     psi_figure, _axis = plt.subplots(figsize=(12, 4.5), constrained_layout=True)
     _image = _axis.pcolormesh(
         _data["time"][_time_indices], 100 * _data["z"][_z_indices], 100 * _psi.T,
@@ -785,23 +808,23 @@ def _(inspect_mode, selected_data, selected, selected_run_id):
 
 
 @app.cell
-def _(inspect_mode, selected, selected_run_id):
-    _index = int(inspect_mode.value - selected["modes"][0])
-    _coefficients = selected["coefficients"][:, _index]
+def _(inspect_mode, selected, selected_data, selected_run_id, settings):
+    _coefficients = selected_data["difference"][:, inspect_mode.value]
     _amplitude = np.abs(_coefficients)
     _log = np.full_like(_amplitude, np.nan)
-    np.log(_amplitude, out=_log, where=_amplitude > selected["floor"])
-    _fit = selected["fits"][_index]
-    _row = selected["table"].iloc[_index]
+    np.log(_amplitude, out=_log, where=_amplitude > selected_data["floor"])
+    _row = selected["table"].set_index("mode").loc[inspect_mode.value]
     _count = int(_row["fit_samples"])
-    _time = selected["time"]
+    _time = selected_data["time"]
+    _fit = (fit_log_mode(_coefficients[:_count], _time[:_count], amplitude_floor=selected_data["floor"],
+                         empirical=settings["empirical"]) if _count else None)
     _fitted = np.full_like(_amplitude, np.nan)
     _residual = np.full_like(_amplitude, np.nan)
     _used = np.zeros(len(_time), dtype=bool)
     _fig, _axes = plt.subplots(2, 1, figsize=(12, 6), sharex=True, constrained_layout=True)
     _axes[0].plot(_time, _log, label=f"ln|A_{inspect_mode.value}(t)|")
-    if selected["floor"] > 0:
-        _axes[0].axhline(np.log(selected["floor"]), ls=":", color="grey", label="roundoff floor")
+    if selected_data["floor"] > 0:
+        _axes[0].axhline(np.log(selected_data["floor"]), ls=":", color="grey", label="roundoff floor")
     if _fit is not None:
         _fitted[:_count] = _fit.log_fitted
         _used[:_count] = _fit.used_samples
@@ -824,7 +847,7 @@ def _(inspect_mode, selected, selected_run_id):
         if _fit is not None else "No acceptable initial log-linear prefix. "
     )
     _download = pd.DataFrame(dict(
-        time_s=_time, signed_coefficient=_coefficients, numerical_floor=selected["floor"],
+        time_s=_time, signed_coefficient=_coefficients, numerical_floor=selected_data["floor"],
         log_amplitude=_log, used_in_fit=_used, log_fit=_fitted, log_residual=_residual,
     ))
     mo.vstack([
@@ -840,7 +863,7 @@ def _(inspect_mode, selected, selected_run_id):
             "on its interval; `log_residual`: observed log amplitude minus the line on used frames. "
             "Values outside the fitting interval are not extrapolated in the fit or residual columns."
         )}),
-        mo.download(_download.to_csv(index=False).encode(),
+        mo.download(lambda: _download.to_csv(index=False).encode(),
                     filename=f"{selected_run_id}_mode_{inspect_mode.value}_adaptive_fit.csv",
                     label="Download inspected mode and fit samples"),
     ])
