@@ -1,28 +1,26 @@
 universe = docker
-docker_image = ghcr.io/marimo-team/marimo:latest-data
+docker_image = ghcr.io/marimo-team/marimo:$(IMAGE_TAG:0.25.2-data)
 docker_network_type = host
+docker_override_entrypoint = True
+executable = $(WORKER_SCRIPT)
+transfer_executable = True
 
-executable = run-marimo.sh
-
-should_transfer_files = IF_NEEDED
+# The checkout, its Python environment, and the sweep live on shared storage.
+should_transfer_files = YES
 when_to_transfer_output = ON_EXIT
+transfer_output_files = ""
+getenv = HOME, RP_PROJECT_DIR, RP_SWEEP, RP_SESSION_DIR, RP_WORKER_PORT
 
 batch_name = marimo
-
 +InteractiveJob = True
-
-ID = $(Cluster).$(Process)
-environment = "one=1"
-
-output =  logs/marimo.$(ID).out
-error = logs/marimo.$(ID).err
-log = logs/marimo.$(ID).log
-
 request_cpus = 2
-request_memory = 4GB
-
+request_memory = $(MEMORY_GB:16) GB
 requirements = UidDomain == "cs.uni-saarland.de"
-getenv = HOME
 +WantGPUHomeMounted = true
++WantScratchMounted = true
+
+output = worker.out
+error = worker.err
+log = condor.log
 
 queue 1

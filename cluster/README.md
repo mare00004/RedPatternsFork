@@ -94,15 +94,52 @@ cluster administrators.
 - `condor_q -batch-name <RUN_TAG>` filters by sweep.
 - `condor_tail -f <cluster-id>.<proc-id>` streams one job's stdout.
 
-## Notebook Server
+## Interactive finite-time stability notebook
 
-In a server checkout with the full locked project environment, open the result
-table with the sweep notebook. Bind the server to localhost and use the cluster
-SSH tunnel for browser access.
+Run Marimo on a CPU execute node to explore a ridge sweep and change the fit
+settings in your browser. The job uses Marimo's published
+`ghcr.io/marimo-team/marimo:0.25.2-data` image. It runs the Python environment
+from your shared checkout, which supplies the locked analysis packages and
+`red_patterns`. Both the checkout (including the interpreter behind
+`.venv/bin/python`) and the sweep must be accessible at the same absolute
+paths on the submit and execute nodes. [Published Marimo images](https://github.com/marimo-team/marimo/pkgs/container/marimo)
+
+On the **submit node**, run this from the updated checkout. If your checkout
+already has its locked environment and a shared interpreter, skip the first
+command.
 
 ```sh
-uv run --locked marimo edit analysis/analyze_sweep.py --headless --host 127.0.0.1 --port 8080
+uv sync --locked --managed-python --python 3.12
+./cluster/start-notebook-server.sh /absolute/path/to/sweep
 ```
+
+The launcher submits one job, prints its ID and connection instructions, and
+returns to your shell immediately. When you want to connect:
+
+1. On the **submit node**, run the printed `condor_ssh_to_job` command. It waits
+   for the job to run and forwards the submit port to the worker.
+2. On your **laptop**, reuse your usual forward to that submit port or run the
+   printed `ssh -L` command. Set `RP_SSH_HOST=sic-gpu` at submission if you want
+   the printed example to use that SSH alias.
+3. Keep the forwards open. Once Marimo starts, open the printed localhost URL
+   and enter the token from the private `server.log` on the submit node.
+
+The notebook opens with the specified sweep selected. The worker reads the
+shared HDF5 files and processes pairs serially. To test the connection, use a
+small sweep first, change a fit setting, and select a pair to view its mode
+trace. To measure a larger sweep, time the initial heatmap and a refit with
+the same mode range. Notebook source edits live in job scratch.
+
+The defaults are 2 CPUs, 16 GB memory, worker port 8080 and submit/laptop port
+3718. Override memory with `RP_MEMORY_GB` and ports with `RP_WORKER_PORT`,
+`RP_SUBMIT_PORT` and `RP_LOCAL_PORT`. The laptop port defaults to the submit
+port. A second positional argument selects a different published Marimo tag.
+
+If a tunnel disconnects, repeat the printed forwarding commands for the same
+job. To stop the worker, run `condor_rm JOB_ID` on the submit node. For a held
+job, run `condor_q JOB_ID -af HoldReason`. For startup failures, inspect
+`worker.err` and `condor.log` in the printed directory under the sweep's
+`logs/`.
 
 ## Analyze a partial sweep on the server
 
@@ -121,3 +158,10 @@ Mount the sweep and output paths when running these commands in a container.
 Rerun the same command to refresh missing jobs. Use the same absolute mount
 paths when inspecting the source files from a saved table. The analysis
 notebooks and field conventions are documented in [the analysis guide](../analysis/README.md).
+
+To browse a saved result table in a server checkout with the full project
+environment, forward its localhost port and open the sweep notebook:
+
+```sh
+uv run --locked marimo edit analysis/analyze_sweep.py --headless --host 127.0.0.1 --port 8080
+```
