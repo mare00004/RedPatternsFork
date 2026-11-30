@@ -113,16 +113,15 @@ uv sync --locked --managed-python --python 3.12
 ./cluster/start-notebook-server.sh /absolute/path/to/sweep
 ```
 
-The launcher submits one job, prints its ID and connection instructions, and
-returns to your shell immediately. When you want to connect:
+The launcher submits one job, prints its ID and unique batch name
+(`marimo-<sweep>-<session>`), and starts `condor_ssh_to_job`.
+It waits for that job to run and forwards the submit port to the worker. Keep
+the launcher terminal open.
 
-1. On the **submit node**, run the printed `condor_ssh_to_job` command. It waits
-   for the job to run and forwards the submit port to the worker.
-2. On your **laptop**, reuse your usual forward to that submit port or run the
-   printed `ssh -L` command. Set `RP_SSH_HOST=sic-gpu` at submission if you want
-   the printed example to use that SSH alias.
-3. Keep the forwards open. Once Marimo starts, open the printed localhost URL
-   and enter the token from the private `server.log` on the submit node.
+On your **laptop**, reuse your usual forward to that submit port or run the
+printed `ssh -L` command. Set `RP_SSH_HOST=sic-gpu` at submission if you want
+the printed example to use that SSH alias. Once Marimo starts, open the printed
+localhost URL and enter the token from the private `server.log` on the submit node.
 
 The notebook opens with the specified sweep selected. The worker reads the
 shared HDF5 files and processes pairs serially. To test the connection, use a
@@ -135,8 +134,14 @@ The defaults are 2 CPUs, 16 GB memory, worker port 8080 and submit/laptop port
 `RP_SUBMIT_PORT` and `RP_LOCAL_PORT`. The laptop port defaults to the submit
 port. A second positional argument selects a different published Marimo tag.
 
+When finished, press **Ctrl-C in the submit-node launcher terminal**. The
+launcher closes its tunnel and runs `condor_rm` for its own job, including when
+the job is still queued. If removal fails, retry the printed `condor_rm JOB_ID`
+command. To look up the ID by its batch name, run the printed `condor_q`
+command or list your jobs with `condor_q -nobatch -af ClusterId ProcId JobBatchName`.
+
 If a tunnel disconnects, repeat the printed forwarding commands for the same
-job. To stop the worker, run `condor_rm JOB_ID` on the submit node. For a held
+job. After a manual reconnect, stop the job with `condor_rm JOB_ID`. For a held
 job, run `condor_q JOB_ID -af HoldReason`. For startup failures, inspect
 `worker.err` and `condor.log` in the printed directory under the sweep's
 `logs/`.

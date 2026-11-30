@@ -1,5 +1,8 @@
+if ! defined IMAGE_TAG
+    IMAGE_TAG = 0.25.2-data
+endif
 universe = docker
-docker_image = ghcr.io/marimo-team/marimo:$(IMAGE_TAG:0.25.2-data)
+docker_image = ghcr.io/marimo-team/marimo:$(IMAGE_TAG)
 docker_network_type = host
 docker_override_entrypoint = True
 executable = $(WORKER_SCRIPT)

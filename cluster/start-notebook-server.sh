@@ -42,7 +42,15 @@ RP_SESSION_DIR=$(mktemp -d "$RP_SWEEP/logs/marimo.XXXXXXXX")
 export RP_PROJECT_DIR RP_SWEEP RP_SESSION_DIR RP_WORKER_PORT
 cd -- "$RP_SESSION_DIR"
 echo "Session logs: $RP_SESSION_DIR"
-submission=$(condor_submit -terse "IMAGE_TAG=$image_tag" "MEMORY_GB=$memory_gb" \
+sweep_name=${RP_SWEEP##*/}
+batch_name="marimo-${sweep_name//[^a-zA-Z0-9_.-]/_}-${RP_SESSION_DIR##*.}"
+echo "Notebook job tag: $batch_name"
+echo "Find it on the submit node: condor_q -nobatch -constraint 'JobBatchName == \"$batch_name\"'"
+
+# Finish the submission on Ctrl-C so we get the exact ID to remove.
+interrupted=false
+trap 'interrupted=true' INT
+submission=$(trap '' INT; exec condor_submit -terse -batch-name "$batch_name" "IMAGE_TAG=$image_tag" "MEMORY_GB=$memory_gb" \
     "WORKER_SCRIPT=$script_dir/run-marimo.sh" "$script_dir/marimo.submit")
 # A one-job terse result can be "123.0" or "123.0 - 123.0".
 read -r job_id remainder <<< "$submission"
@@ -51,12 +59,34 @@ if [[ ! $job_id =~ ^[0-9]+\.[0-9]+$ || ( -n $remainder && $remainder != "- $job_
     exit 1
 fi
 echo "Job $job_id submitted. To end the session: condor_rm $job_id"
+tunnel_pid=
+stop_notebook() {
+    trap '' INT
+    if [[ -n $tunnel_pid ]]; then
+        kill -TERM -- "-$tunnel_pid" 2>/dev/null || true
+    fi
+    echo "Stopping $batch_name (job $job_id)..."
+    if ! condor_rm "$job_id"; then
+        echo "Removal failed for $batch_name. Retry on the submit node: condor_rm $job_id" >&2
+        exit 1
+    fi
+    exit 130
+}
+if [[ $interrupted == true ]]; then stop_notebook; fi
 echo "Check status: condor_q $job_id"
-echo "To forward the worker port, run on the submit node:"
-printf '  condor_ssh_to_job -auto-retry -ssh "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:%s:127.0.0.1:%s" %s\n' \
-    "$submit_port" "$RP_WORKER_PORT" "$job_id"
+forward="ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:$submit_port:127.0.0.1:$RP_WORKER_PORT"
+echo "To reconnect to this job later from the submit node:"
+printf '  condor_ssh_to_job -auto-retry -ssh "%s" %s\n' "$forward" "$job_id"
 submit_host=${RP_SSH_HOST:-$(id -un)@$(hostname -f)}
 echo "On your laptop, use your existing forward or run:"
 printf '  ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:%s:127.0.0.1:%s %q\n' "$local_port" "$submit_port" "$submit_host"
 echo "Once Marimo starts, open http://127.0.0.1:$local_port and enter the access_token from the submit node:"
 printf '  cat %q\n' "$RP_SESSION_DIR/server.log"
+echo "Opening the tunnel to job $job_id. Press Ctrl-C here to stop the notebook."
+# Give the tunnel its own process group so cleanup also closes its ssh child.
+set -m
+condor_ssh_to_job -auto-retry -ssh "$forward" "$job_id" </dev/null &
+tunnel_pid=$!
+trap stop_notebook INT
+if [[ $interrupted == true ]]; then stop_notebook; fi
+wait "$tunnel_pid"
