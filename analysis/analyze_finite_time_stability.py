@@ -6,6 +6,7 @@ app = marimo.App(width="full")
 
 with app.setup:
     import os
+    from inspect import signature
     from pathlib import Path
 
     import altair as alt
@@ -13,6 +14,7 @@ with app.setup:
     import matplotlib.pyplot as plt
     import numpy as np
     import pandas as pd
+    from scipy.fft import idct
 
     from red_patterns import get_rbc_cmap
     from red_patterns.dct_dispersion import fit_log_mode, read_run
@@ -20,6 +22,11 @@ with app.setup:
         analyze_adaptive, demo_sweep, phase_coordinates, prepare_pair, theory_overlays,
     )
     from red_patterns.tables import read_condor_sweep, match_ridges, ridge_growth
+
+    # Older installs return raw DCT coefficients and always retain fitted traces.
+    prepare_options = {"raw_dct": False} if "raw_dct" in signature(prepare_pair).parameters else {}
+    demo_options = {"raw_dct": False} if "raw_dct" in signature(demo_sweep).parameters else {}
+    fit_options = {"retain_fits": False} if "retain_fits" in signature(analyze_adaptive).parameters else {}
 
 
 @app.cell(hide_code=True)
@@ -127,7 +134,7 @@ def _(demo, refresh, source_picker):
     _path = Path(source_picker.value[0].path) if source_picker.value else None
     runs, saved, examples = None, None, {}
     if demo.value:
-        pairs, examples = demo_sweep(raw_dct=False)
+        pairs, examples = demo_sweep(**demo_options)
     elif _path is not None and _path.is_file():
         saved = pd.read_parquet(_path)
         mo.stop("growth_s_inv" not in saved, mo.md("Select a ridge-growth Parquet table."))
@@ -282,7 +289,7 @@ def _(examples, fit_policy, min_samples_ui, modes, pairs, runs, saved, tolerance
     elif examples:
         _blocks = []
         for _pair in pairs:
-            _result = analyze_adaptive(examples[_pair["run_id"]], **settings, retain_fits=False)
+            _result = analyze_adaptive(examples[_pair["run_id"]], **settings, **fit_options)
             _blocks.append(_result["table"].assign(**({k:v for k,v in _pair.items() if k != "status"} | _result["summary"] | {
                 "seeded_mode_min": _pair["mode_min"], "seeded_mode_max": _pair["mode_max"]})))
         modal_summary = pd.concat(_blocks, ignore_index=True)
@@ -470,7 +477,12 @@ def _(axis_titles, contour_levels, modal_summary, overlay_data, phase_data):
         if metric == "max_growth_s_inv":
             _limit = max(float(_valid[metric].abs().max()), 1e-12) if len(_valid) else 1.0
             _scale = alt.Scale(scheme="redblue", domain=[-_limit, _limit], domainMid=0, reverse=True)
-        _cells = alt.Chart(_plot_data).mark_rect(
+        _fields = ["x_low", "x_high", "y_low", "y_high", "measurement_available", "render_value"]
+        _fields.extend(tip.to_dict()["field"] for tip in _tooltips)
+        _records = alt.utils.sanitize_pandas_dataframe(
+            _plot_data.loc[:, _plot_data.columns.intersection(_fields)]
+        ).to_dict("records")
+        _cells = alt.Chart(alt.InlineData(values=_records)).mark_rect(
             stroke="#333", strokeWidth=0.5, invalid=None,
         ).encode(
             x=alt.X("x_low:Q", title=axis_titles[0], scale=_x_scale),
@@ -585,13 +597,17 @@ def _(examples, selected_run_id, summary):
     _row = summary.loc[summary.run_id == selected_run_id].iloc[0]
     if examples:
         selected_data = examples[selected_run_id]
+        if "psi" not in selected_data:
+            selected_data = dict(selected_data, psi=idct(selected_data["raw"], type=2, norm="ortho", axis=1))
     else:
         _paths = [_row.get("perturbed_path"), _row.get("equilibrium_path")]
         mo.stop(_row.get("pair_status", "ready") != "ready" or
                 not all(isinstance(p, str) and Path(p).is_file() for p in _paths),
                 mo.md(f"Pair traces unavailable · {_row.get('status', 'missing result file')}"))
         try:
-            selected_data = prepare_pair(*(read_run(p) for p in _paths), raw_dct=False)
+            _perturbed = read_run(_paths[0])
+            selected_data = prepare_pair(_perturbed, read_run(_paths[1]), **prepare_options)
+            selected_data["psi"] = _perturbed["psi"]
         except (OSError, KeyError, ValueError) as _error:
             mo.stop(True, mo.md(str(_error)))
     return (selected_data,)
@@ -619,7 +635,7 @@ def _(modal_summary, selected_data, selected_run_id, settings):
             and _rows.iloc[0].get("saved_samples") == len(selected_data["time"])):
         selected = dict(summary=_rows.iloc[0], table=_rows[_columns].reset_index(drop=True))
     else:
-        selected = analyze_adaptive(selected_data, **(settings | {"mode_max": _high}), retain_fits=False)
+        selected = analyze_adaptive(selected_data, **(settings | {"mode_max": _high}), **fit_options)
     return (selected,)
 
 
