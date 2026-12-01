@@ -653,7 +653,7 @@ def _(selected, selected_run_id):
         else "unavailable for this run"
     )
     _table = selected["table"]
-    _accepted = _table["included_in_summary"]
+    _accepted = _table["included_in_summary"].eq(True).fillna(False)
     _flagged = _accepted & (_table["status"] != "ok")
     _fig, _ax = plt.subplots(figsize=(12, 4), constrained_layout=True)
     _ax.errorbar(_table.loc[_accepted, "mode"], _table.loc[_accepted, "growth_s_inv"],
