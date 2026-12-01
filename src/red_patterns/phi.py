@@ -48,6 +48,7 @@ from .models import (
     HomogeneousPhiParams,
     LinearFullRidgePhiParams,
     PerturbedLinearFullRidgePhiParams,
+    PerturbedTwoCellLinearFullRidgePhiParams,
     PerturbedLinearFullGaussianRidgePhiParams,
     PerturbedSmoothHomogeneousPhiParams,
     PhiParamsBase,
@@ -55,6 +56,7 @@ from .models import (
     SingleModeSmoothHomogeneousPhiParams,
     SingleModeLinearFullRidgePhiParams,
     SmoothHomogeneousPhiParams,
+    TwoCellLinearFullRidgePhiParams,
 )
 from .types import PhiType
 
@@ -609,19 +611,17 @@ class PhiField(ABC):
 
     def compute(self) -> PhiResult:
         """Build the wing-applied, renormalized initial phi field."""
-        rho, z = build_phi_axes(
-            N=self.N, rho_center=self.rho_center, rho_span=self.rho_span, dz=self.dz
-        )
         errors = self.validate()
         if errors:
             raise ValueError(
                 f"invalid configuration for {self.phi_type.label} phi field: "
                 + "; ".join(errors)
             )
+        rho, z = self._build_axes()
         phi = self.build(rho, z)
 
         phi_norm_with_wing = renormalize_phi(
-            phi_add_wing(phi, self.wing_z, self.wing_r),
+            self._apply_wings(phi),
             rho,
             z,
             self.psi_avg,
@@ -630,6 +630,14 @@ class PhiField(ABC):
         return PhiResult(
             rho=rho, z=z, phi_values=np.asarray(phi_norm_with_wing, dtype=np.float64)
         )
+
+    def _build_axes(self) -> tuple[Array1F, Array1F]:
+        return build_phi_axes(
+            N=self.N, rho_center=self.rho_center, rho_span=self.rho_span, dz=self.dz
+        )
+
+    def _apply_wings(self, phi: Array2F) -> Array2F:
+        return phi_add_wing(phi, self.wing_z, self.wing_r)
 
     def write_phi_h5(self, output_path: str | Path, result: PhiResult) -> Path:
         """Export ``result`` to the HDF5 file at ``output_path``."""
@@ -1175,6 +1183,46 @@ class LinearFullRidgePhi(PhiField):
         )
 
 
+class TwoCellLinearFullRidgePhi(PhiField):
+    phi_type = PhiType.TWO_CELL_LINEAR_FULL_RIDGE
+    params_model = TwoCellLinearFullRidgePhiParams
+
+    def validate(self) -> list[str]:
+        if (self.rho_center, self.rho_span) != (DEFAULT_RHO_CENTER, DEFAULT_RHO_SPAN):
+            return ["The two-cell ridge requires rho_center=1100 and rho_span=30."]
+        return []
+
+    def _build_axes(self) -> tuple[Array1F, Array1F]:
+        # Reverse the face order for ascending rho. Keep the low-density
+        # boundary face as the empty row required by the square input format.
+        face_z = np.arange(self.N, 0, -1, dtype=np.float64) * self.dz
+        rho = 1115.0 - 30.0 * face_z / (self.N * self.dz)
+        z = (np.arange(self.N, dtype=np.float64) + 0.5) * self.dz
+        return rho, z
+
+    def build(self, rho: Array1F, z: Array1F) -> Array2F:
+        faces = np.arange(1, z.size)
+        rows = rho.size - faces
+        half = 0.5 * self.psi_avg / (rho[1] - rho[0])
+        phi = np.zeros((rho.size, z.size), dtype=np.float64)
+        phi[rows, faces - 1] = half
+        phi[rows, faces] = half
+        return phi
+
+    def _apply_wings(self, phi: Array2F) -> Array2F:
+        masked = super()._apply_wings(phi)
+        masked[np.count_nonzero(masked, axis=1) == 1, :] = 0.0
+        return masked
+
+    @classmethod
+    def type_description(cls) -> str:
+        return (
+            "Each occupied density class is split equally between the two cells "
+            "that share its neutral-buoyancy face, where the `LINEAR_FULL` Percoll "
+            "density equals the class density."
+        )
+
+
 class SingleModeLinearFullRidgePhi(LinearFullRidgePhi):
     """One deterministic conservative z displacement; amplitude is in metres."""
 
@@ -1324,7 +1372,7 @@ class PerturbedLinearFullRidgePhi(LinearFullRidgePhi):
         )
 
     def validate(self) -> list[str]:
-        length = self.N * self.dz
+        length = self._displacement_length
         modes = np.arange(self.mode_min, self.mode_max + 1, dtype=np.float64)
         coefficients = np.random.default_rng(self.seed).normal(size=modes.size)
         samples = np.linspace(
@@ -1341,14 +1389,18 @@ class PerturbedLinearFullRidgePhi(LinearFullRidgePhi):
                 "epsilon produces a folding displacement map; require "
                 "1 + d_z xi(z) > 0 everywhere."
             ]
-        return []
+        return super().validate()
+
+    @property
+    def _displacement_length(self) -> float:
+        return self.N * self.dz
 
     def write_metadata(self, group: h5py.Group) -> None:
         group.attrs["epsilon"] = self.epsilon
         group.attrs["seed"] = self.seed
         group.attrs["mode_min"] = self.mode_min
         group.attrs["mode_max"] = self.mode_max
-        group.attrs["perturbation_length"] = self.N * self.dz
+        group.attrs["perturbation_length"] = self._displacement_length
         group.attrs["perturbation_method"] = "conservative_monotone_z_remap"
         group.attrs["displacement_basis"] = "sin(n*pi*z/L)"
 
@@ -1416,7 +1468,7 @@ class PerturbedLinearFullRidgePhi(LinearFullRidgePhi):
         import marimo as mo
 
         return mo.vstack(
-            [mo.md("### Perturbed linear gradient diagonal parameters"), controls]
+            [mo.md(f"### {cls.phi_type.label.capitalize()} parameters"), controls]
         )
 
     @classmethod
@@ -1428,6 +1480,48 @@ class PerturbedLinearFullRidgePhi(LinearFullRidgePhi):
         return (
             r"Constant LINEAR_FULL ridge with conservative sine displacements; "
             r"mode $n$ excites $\cos(n\pi z/L)$ in $\psi$ to first order."
+        )
+
+
+class PerturbedTwoCellLinearFullRidgePhi(
+    PerturbedLinearFullRidgePhi, TwoCellLinearFullRidgePhi
+):
+    phi_type = PhiType.PERTURBED_TWO_CELL_LINEAR_FULL_RIDGE
+    params_model = PerturbedTwoCellLinearFullRidgePhiParams
+
+    @property
+    def _displacement_length(self) -> float:
+        return (self.N - 2 * self.wing_z) * self.dz
+
+    def build(self, rho: Array1F, z: Array1F) -> Array2F:
+        ridge = TwoCellLinearFullRidgePhi.build(self, rho, z)
+        phi = TwoCellLinearFullRidgePhi._apply_wings(self, ridge)
+        if self.epsilon == 0:
+            return phi
+
+        # Fix the active interval's endpoints so the wings stay empty and
+        # every retained class keeps its mass through the remap.
+        active = slice(self.wing_z, self.N - self.wing_z)
+        phi[:, active] = _remap_phi_z_by_displacement(
+            phi[:, active],
+            z[active],
+            epsilon=self.epsilon,
+            seed=self.seed,
+            mode_min=self.mode_min,
+            mode_max=self.mode_max,
+        )
+        return phi
+
+    def _apply_wings(self, phi: Array2F) -> Array2F:
+        # The wings already selected the intact pairs before displacement.
+        return phi
+
+    @classmethod
+    def type_description(cls) -> str:
+        return (
+            "The two-cell ridge with a seeded sine displacement along z. "
+            "The conservative remap preserves each retained density class’s mass "
+            "and fixes the edges of the active z interval."
         )
 
 
@@ -1630,8 +1724,10 @@ PHI_FIELD_TYPES: dict[PhiType, type[PhiField]] = {
     PhiType.SINGLE_MODE_SMOOTH_HOMOGENEOUS: SingleModeSmoothHomogeneousPhi,
     PhiType.SINGLE_BIN: SingleBinPhi,
     PhiType.LINEAR_FULL_RIDGE: LinearFullRidgePhi,
+    PhiType.TWO_CELL_LINEAR_FULL_RIDGE: TwoCellLinearFullRidgePhi,
     PhiType.SINGLE_MODE_LINEAR_FULL_RIDGE: SingleModeLinearFullRidgePhi,
     PhiType.PERTURBED_LINEAR_FULL_RIDGE: PerturbedLinearFullRidgePhi,
+    PhiType.PERTURBED_TWO_CELL_LINEAR_FULL_RIDGE: PerturbedTwoCellLinearFullRidgePhi,
     PhiType.PERTURBED_LINEAR_FULL_GAUSSIAN_RIDGE: PerturbedLinearFullGaussianRidgePhi,
 }
 

@@ -161,6 +161,62 @@ def test_refresh_ambiguity_and_settings(tmp_path, sweep):
     assert set(modes.status) == {"ambiguous reference definitions"}
 
 
+def test_ridge_growth_discovery_keeps_reference_families_separate(tmp_path):
+    base = sim.Simulation(
+        grid=sim.Grid(64), initial={"phi_type": "linear_full_ridge", "psi_avg": 0.02}
+    )
+    experiments = {}
+    for name in ("linear_full_ridge", "two_cell_linear_full_ridge"):
+        initial = dict(base.initial, phi_type=name)
+        experiments[name] = replace(base, initial=initial)
+        experiments[f"perturbed_{name}"] = replace(
+            base,
+            initial=dict(initial, phi_type=f"perturbed_{name}", epsilon=1e-6,
+                         seed=0, mode_min=2, mode_max=2),
+        )
+    sim.write_sweep(tmp_path, experiments)
+    time = np.arange(15) * 0.1
+    z = (np.arange(64) + 0.5) / 64
+    signal = 2e-4 * np.exp(0.25 * time[:, None]) * np.cos(2 * np.pi * z)
+    paths = {}
+    for name, experiment in experiments.items():
+        psi = np.full((len(time), len(z)), 0.02)
+        if name.startswith("perturbed_"):
+            psi += signal
+        paths[name] = save_result(tmp_path, name, experiment, psi)
+
+    args = ["ridge-growth", "--mode-min", "2", "--mode-max", "2"]
+    output = tmp_path / "growth.parquet"
+    local_args = [arg for name, path in paths.items() for arg in ("--run", f"{name}={path}")]
+    for source in (["--sweep", str(tmp_path)], local_args):
+        main([*args, *source, "--output", str(output)])
+        rows = pd.read_parquet(output)
+        assert dict(zip(rows.run_id, rows.reference_id)) == {
+            "perturbed_linear_full_ridge": "linear_full_ridge",
+            "perturbed_two_cell_linear_full_ridge": "two_cell_linear_full_ridge",
+        }
+        np.testing.assert_allclose(rows.growth_s_inv, 0.25, rtol=1e-11)
+
+    main([
+        *args, "--run", f"ridge={paths['linear_full_ridge']}",
+        "--run", f"displaced={paths['perturbed_two_cell_linear_full_ridge']}",
+        "--output", str(output),
+    ])
+    assert pd.read_parquet(output).status.tolist() == ["missing reference definition"]
+
+    displaced = experiments["perturbed_two_cell_linear_full_ridge"]
+    zero = replace(displaced, initial=dict(displaced.initial, epsilon=0))
+    zero_path = save_result(tmp_path, "zero", zero, np.full_like(signal, 0.02))
+    main([
+        *args, "--run", f"zero={zero_path}",
+        "--run", f"displaced={paths['perturbed_two_cell_linear_full_ridge']}",
+        "--output", str(output),
+    ])
+    rows = pd.read_parquet(output)
+    assert dict(zip(rows.run_id, rows.reference_id)) == {"displaced": "zero"}
+    np.testing.assert_allclose(rows.growth_s_inv, 0.25, rtol=1e-11)
+
+
 def test_known_spectra_peaks_and_slopes():
     n, length = 192, 0.07
     z = (np.arange(n) + 0.5) * length / n

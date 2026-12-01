@@ -35,10 +35,10 @@ def _():
         mo.md(r"""
         # How do ridge perturbations grow or decay?
 
-        This notebook compares Taylor simulations of a displaced one-cell ridge
-        with matching unperturbed ridge simulations under a **LINEAR_FULL Percoll
-        profile**. It measures how spatial cosine components of the concentration
-        difference change over time, then compares those trends across ν and μ.
+        This notebook compares displaced one-cell and two-cell ridges with
+        unperturbed runs of the same ridge type under a **LINEAR_FULL Percoll
+        profile**. It subtracts the matching Taylor reference at each saved time,
+        measures growth or decay by cosine mode, and compares those trends across ν and μ.
 
         1. **Select a sweep directory** containing `runs.jsonl` and `results/`, or a saved ridge-growth Parquet file.
         2. **Choose the cosine modes and fit settings.** Each mode gets a straight
@@ -339,8 +339,8 @@ def _():
         Here σ is the theoretical amplitude rate, k is angular wavenumber,
         α and β are the saved buoyancy and interaction coefficients, and ψ̄ is
         the initial reference mean concentration. The positive g is the magnitude
-        of the Percoll gradient. These predictions omit discrete stencil effects
-        and do not give the one-cell ridge's Jacobian spectrum.
+        of the Percoll gradient. The discrete Jacobian spectrum also depends on
+        the solver stencil and the ridge representation.
 
         **Dashed black:** onset after optimizing over all continuous k > 0:
 

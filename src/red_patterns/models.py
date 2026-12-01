@@ -104,6 +104,18 @@ class LinearFullRidgePhiParams(PhiParamsBase):
     phi_type: Literal[PhiType.LINEAR_FULL_RIDGE] = PhiType.LINEAR_FULL_RIDGE
 
 
+class TwoCellLinearFullRidgePhiParams(PhiParamsBase):
+    phi_type: Literal[PhiType.TWO_CELL_LINEAR_FULL_RIDGE] = (
+        PhiType.TWO_CELL_LINEAR_FULL_RIDGE
+    )
+
+    @model_validator(mode="after")
+    def validate_percoll_profile(self) -> "TwoCellLinearFullRidgePhiParams":
+        if (self.rho_center, self.rho_span) != (_DEFAULT_RHO_CENTER, _DEFAULT_RHO_SPAN):
+            raise ValueError("The two-cell ridge requires rho_center=1100 and rho_span=30.")
+        return self
+
+
 class SingleModeLinearFullRidgePhiParams(PhiParamsBase):
     phi_type: Literal[PhiType.SINGLE_MODE_LINEAR_FULL_RIDGE] = (
         PhiType.SINGLE_MODE_LINEAR_FULL_RIDGE
@@ -126,6 +138,14 @@ class PerturbedLinearFullRidgePhiParams(PhiParamsBase):
         if self.mode_min > self.mode_max:
             raise ValueError("mode_min must not exceed mode_max.")
         return self
+
+
+class PerturbedTwoCellLinearFullRidgePhiParams(
+    PerturbedLinearFullRidgePhiParams, TwoCellLinearFullRidgePhiParams
+):
+    phi_type: Literal[PhiType.PERTURBED_TWO_CELL_LINEAR_FULL_RIDGE] = (
+        PhiType.PERTURBED_TWO_CELL_LINEAR_FULL_RIDGE
+    )
 
 
 class PerturbedLinearFullGaussianRidgePhiParams(PhiParamsBase):
@@ -155,8 +175,10 @@ PhiParams = Annotated[
     | SingleModeSmoothHomogeneousPhiParams
     | SingleBinPhiParams
     | LinearFullRidgePhiParams
+    | TwoCellLinearFullRidgePhiParams
     | SingleModeLinearFullRidgePhiParams
     | PerturbedLinearFullRidgePhiParams
+    | PerturbedTwoCellLinearFullRidgePhiParams
     | PerturbedLinearFullGaussianRidgePhiParams,
     Field(discriminator="phi_type"),
 ]

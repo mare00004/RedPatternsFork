@@ -64,11 +64,18 @@ PER_TYPE_ARGS = {
     },
     PhiType.SINGLE_BIN: {"single_bin_idx": 100},
     PhiType.LINEAR_FULL_RIDGE: {},
+    PhiType.TWO_CELL_LINEAR_FULL_RIDGE: {},
     PhiType.SINGLE_MODE_LINEAR_FULL_RIDGE: {
         "amplitude": 1e-3,
         "mode_number": 7,
     },
     PhiType.PERTURBED_LINEAR_FULL_RIDGE: {
+        "epsilon": 1e-6,
+        "seed": 3,
+        "mode_min": 1,
+        "mode_max": 7,
+    },
+    PhiType.PERTURBED_TWO_CELL_LINEAR_FULL_RIDGE: {
         "epsilon": 1e-6,
         "seed": 3,
         "mode_min": 1,

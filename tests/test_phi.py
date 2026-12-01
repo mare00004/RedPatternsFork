@@ -10,11 +10,13 @@ import pytest
 from pydantic import ValidationError
 from scipy.fft import dct
 
+from red_patterns.jacobian import TaylorFVM
 from red_patterns.models import PHI_PARAMS_ADAPTER
 from red_patterns.phi import (
     PHI_FIELD_TYPES,
     build_export_parser,
     phi_field_from_params,
+    run_export_cli,
 )
 from red_patterns.types import PhiType
 
@@ -28,6 +30,114 @@ COMMON_PARAMS = {
     "rho_span": 30.0,
     "dz": 0.01,
 }
+
+
+@pytest.mark.parametrize(("wing_z", "wing_r"), [(0, 0), (3, 1), (1, 3)])
+def test_two_cell_ridge_retains_equal_pairs_on_neutral_faces(wing_z, wing_r):
+    field = phi_field_from_params({
+        **COMMON_PARAMS,
+        "phi_type": PhiType.TWO_CELL_LINEAR_FULL_RIDGE,
+        "wing_z": wing_z,
+        "wing_r": wing_r,
+    })
+    result = field.compute()
+    n = field.N
+    expected_support = np.zeros((n, n), dtype=bool)
+    for face in range(1, n):
+        row = n - face
+        if wing_z < face < n - wing_z and wing_r <= row < n - wing_r:
+            expected_support[row, face - 1:face + 1] = True
+            assert result.phi_values[row, face - 1] == result.phi_values[row, face]
+            assert result.rho[row] == pytest.approx(1115.0 - 30.0 * face / n, abs=1e-12, rel=0)
+
+    np.testing.assert_array_equal(result.phi_values > 0, expected_support)
+    assert result.rho[0] == pytest.approx(1085.0, abs=1e-12, rel=0)
+    drho = result.rho[1] - result.rho[0]
+    np.testing.assert_allclose(np.diff(result.rho), 30.0 / n, atol=1e-12, rtol=0)
+    psi = drho * result.phi_values.sum(axis=0)
+    assert psi[wing_z:n - wing_z].mean() == pytest.approx(field.psi_avg)
+    if wing_z == wing_r == 0:
+        np.testing.assert_allclose(psi[1:-1], 2.0 * psi[0])
+        assert psi[-1] == pytest.approx(psi[0])
+
+
+@pytest.mark.parametrize("override", [{"rho_center": 1099.0}, {"rho_span": 29.0}])
+def test_two_cell_ridge_requires_fixed_percoll_profile(override):
+    with pytest.raises(ValidationError, match="requires rho_center=1100 and rho_span=30"):
+        phi_field_from_params({
+            **COMMON_PARAMS, "phi_type": PhiType.TWO_CELL_LINEAR_FULL_RIDGE, **override
+        })
+
+
+def test_positive_two_cell_ridge_requires_a_complete_pair():
+    field = phi_field_from_params({
+        **COMMON_PARAMS, "phi_type": PhiType.TWO_CELL_LINEAR_FULL_RIDGE,
+        "N": 5, "wing_z": 2, "wing_r": 0,
+    })
+    with pytest.raises(ValueError, match="empty density support"):
+        field.compute()
+
+
+def test_two_cell_ridge_cli_export_has_zero_buoyancy_flux(tmp_path):
+    n = 64
+    output = tmp_path / "phi.h5"
+    assert run_export_cli([
+        "--output", str(output), "--phi-type", "two_cell_linear_full_ridge",
+        "--N", str(n), "--wing-z", "0", "--wing-r", "0", "--psi-avg", "0.02",
+    ]) == 0
+
+    model = TaylorFVM(
+        n=n, rho_center=1100.0 - 15.0 / n, rho_span=30.0 * (n - 1) / n,
+        alpha=2e-5, beta=0.0,
+    )
+    with h5py.File(output, "r") as file:
+        group = file["phi"]
+        assert file.attrs["format_version"] == 2
+        assert group.attrs["phi_type"] == PhiType.TWO_CELL_LINEAR_FULL_RIDGE.label
+        assert group.attrs["storage_order"] == "phi[rho_idx, z_idx]"
+        np.testing.assert_array_equal(group["z"][:], model.z)
+        np.testing.assert_allclose(group["rho"][:], model.rho, atol=1e-12, rtol=0)
+        np.testing.assert_allclose(model.flux(group["values"][:]), 0.0, atol=1e-18, rtol=0)
+
+
+@pytest.mark.parametrize(("wing_z", "wing_r"), [(0, 0), (3, 1), (1, 3)])
+def test_perturbed_two_cell_ridge_conserves_each_retained_class(wing_z, wing_r):
+    params = {
+        **COMMON_PARAMS, "wing_z": wing_z, "wing_r": wing_r,
+        "phi_type": PhiType.PERTURBED_TWO_CELL_LINEAR_FULL_RIDGE,
+        "epsilon": -1e-5, "seed": 7, "mode_min": 1, "mode_max": 4,
+    }
+    base = phi_field_from_params({
+        **COMMON_PARAMS, "wing_z": wing_z, "wing_r": wing_r,
+        "phi_type": PhiType.TWO_CELL_LINEAR_FULL_RIDGE,
+    }).compute()
+    zero = phi_field_from_params({**params, "epsilon": 0.0}).compute()
+    result = phi_field_from_params(params).compute()
+
+    np.testing.assert_array_equal(zero.phi_values, base.phi_values)
+    np.testing.assert_array_equal(result.rho, base.rho)
+    np.testing.assert_array_equal(result.z, base.z)
+    assert np.all(result.phi_values >= 0)
+    assert not np.array_equal(result.phi_values, base.phi_values)
+    np.testing.assert_allclose(result.phi_values.sum(axis=1), base.phi_values.sum(axis=1))
+    assert not np.any(result.phi_values[:, :wing_z])
+    assert not np.any(result.phi_values[:, result.z.size - wing_z:])
+
+
+def test_perturbed_two_cell_ridge_exports_active_displacement_length(tmp_path):
+    output = tmp_path / "phi.h5"
+    assert run_export_cli([
+        "--output", str(output), "--phi-type", "perturbed_two_cell_linear_full_ridge",
+        "--N", "32", "--wing-z", "3", "--wing-r", "1", "--psi-avg", "0.02",
+        "--epsilon", "1e-6", "--seed", "7", "--mode-min", "1", "--mode-max", "4",
+    ]) == 0
+    with h5py.File(output, "r") as file:
+        metadata = file["phi"].attrs
+        assert metadata["epsilon"] == 1e-6
+        assert metadata["seed"] == 7
+        assert metadata["mode_min"] == 1
+        assert metadata["mode_max"] == 4
+        assert metadata["perturbation_length"] == pytest.approx(26 * 0.07 / 32)
 
 
 class SingleModeLinearFullRidgePhiTests(unittest.TestCase):
@@ -207,6 +317,7 @@ def test_displacement_index_excites_matching_dct_cosine(mode):
 
 @pytest.mark.parametrize("phi_type,extras", [
     (PhiType.PERTURBED_LINEAR_FULL_RIDGE, {}),
+    (PhiType.PERTURBED_TWO_CELL_LINEAR_FULL_RIDGE, {}),
     (PhiType.PERTURBED_LINEAR_FULL_GAUSSIAN_RIDGE, {"gaussian_mu": 1100., "gaussian_sigma": 4.}),
 ])
 @pytest.mark.parametrize("sign", [-1, 1])

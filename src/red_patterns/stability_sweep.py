@@ -1,4 +1,4 @@
-"""Pair and analyze constant-ridge Taylor stability sweeps."""
+"""Pair and analyze Taylor stability sweeps for one-cell and two-cell ridges."""
 
 import json
 
@@ -7,6 +7,12 @@ import numpy as np
 from .dct_dispersion import analyze_modes, dispersion_features, validate_pair
 from .models import TaylorRun
 from .types import Gradient, PhiType
+
+
+_REFERENCE_TYPE = {
+    PhiType.PERTURBED_LINEAR_FULL_RIDGE: PhiType.LINEAR_FULL_RIDGE,
+    PhiType.PERTURBED_TWO_CELL_LINEAR_FULL_RIDGE: PhiType.TWO_CELL_LINEAR_FULL_RIDGE,
+}
 
 
 def ridge_pairs(catalog):
@@ -32,14 +38,19 @@ def match_ridge_entries(entries):
                and entry.run.gradient == Gradient.LINEAR_FULL]
     references = {}
     for entry in entries:
-        if entry.run.phi.params.phi_type == PhiType.LINEAR_FULL_RIDGE:
-            references.setdefault(key(entry.run), []).append(entry)
+        params = entry.run.phi.params
+        reference_type = params.phi_type
+        if reference_type in _REFERENCE_TYPE and params.epsilon == 0:
+            reference_type = _REFERENCE_TYPE[reference_type]
+        if reference_type in _REFERENCE_TYPE.values():
+            references.setdefault((reference_type, key(entry.run)), []).append(entry)
     pairs = []
     for entry in entries:
         run = entry.run
-        if run.phi.params.phi_type != PhiType.PERTURBED_LINEAR_FULL_RIDGE:
+        reference_type = _REFERENCE_TYPE.get(run.phi.params.phi_type)
+        if reference_type is None or run.phi.params.epsilon == 0:
             continue
-        matches = references.get(key(run), [])
+        matches = references.get((reference_type, key(run)), [])
         reference = matches[0] if len(matches) == 1 else None
         status = "ready"
         if not matches:
