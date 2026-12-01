@@ -262,14 +262,24 @@ def sweep_heatmap(table, *, x, y, color, tooltips=None, filters=None, aggregate=
         tooltips = [*keys, color, "observations"]
     data = data[list(dict.fromkeys([*keys, color, *tooltips]))].copy()
     repeats = data.groupby(keys, dropna=False).cumcount() + 1
-    selection = alt.selection_point(fields=keys, name="cell")
+    selection = alt.selection_point(fields=keys, name="cell", toggle=False)
+    coefficient_axes = {"nu", "mu", "NU", "MU"}
     chart = (
         alt.Chart(data)
-        .mark_rect()
+        .mark_rect(strokeWidth=1)
         .encode(
-            x=alt.X(x, type="ordinal"),
-            y=alt.Y(y, type="ordinal"),
+            x=alt.X(
+                x, type="ordinal",
+                axis=alt.Axis(format=".2e") if x in coefficient_axes else alt.Undefined,
+            ),
+            y=alt.Y(
+                y, type="ordinal",
+                axis=alt.Axis(format=".2e") if y in coefficient_axes else alt.Undefined,
+            ),
             color=alt.Color(color, type="quantitative"),
+            stroke=alt.condition(
+                selection, alt.value("#202020"), alt.value("#ffffff"), empty=False
+            ),
             tooltip=[
                 alt.Tooltip(
                     col,

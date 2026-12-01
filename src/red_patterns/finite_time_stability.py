@@ -8,11 +8,12 @@ from .dct_dispersion import validate_pair
 from .paired_mode_growth import early_prefix
 
 
-def prepare_pair(perturbed, reference):
+def prepare_pair(perturbed, reference, *, raw_dct=True):
     """Validate a pair and cache spatial transforms, preserving saved precision.
 
     Subtract fields at identical saved times, never a fixed initial profile.
     Time interpolation is deliberately excluded from this measurement.
+    With raw_dct=False, keep the original concentration for direct plotting.
     """
     drift, notes = validate_pair(perturbed, reference)
     if not np.array_equal(perturbed["time"], reference["time"]):
@@ -37,10 +38,9 @@ def prepare_pair(perturbed, reference):
             and np.isfinite([alpha, beta, mean_psi]).all()
             and alpha > 0 and beta > 0 and mean_psi > 0):
         boundary_coefficient = 4 * alpha * (30 / length) / (beta * mean_psi)
-    return dict(
+    prepared = dict(
         time=perturbed["time"].copy(),
         z=perturbed["z"].copy(),
-        raw=dct(field, type=2, norm="ortho", axis=1),
         difference=dct(field - base, type=2, norm="ortho", axis=1),
         length=length, boundary_coefficient=boundary_coefficient,
         theory_mobility=beta * mean_psi,
@@ -49,10 +49,15 @@ def prepare_pair(perturbed, reference):
         floor=float(100 * np.finfo(float).eps * np.sqrt(n) * scale),
         reference_drift=drift, notes=notes,
     )
+    if raw_dct:
+        prepared["raw"] = dct(field, type=2, norm="ortho", axis=1)
+    else:
+        prepared["psi"] = field
+    return prepared
 
 
 def analyze_adaptive(prepared, mode_min, mode_max, *, min_samples=8, log_tolerance=0.05,
-                     empirical=False):
+                     empirical=False, retain_fits=True):
     """Fit signed paired-difference modes with independent initial prefixes.
 
     Use the same early_prefix fitter as the local ±epsilon notebook. Existing
@@ -61,15 +66,16 @@ def analyze_adaptive(prepared, mode_min, mode_max, *, min_samples=8, log_toleran
     Mode zero is retained for inspection but excluded from growth summaries.
     Empirical mode uses residual standard deviation sqrt(SSE/(n-2)) to choose
     windows and includes all finite slopes, preserving strict quality flags.
+    With retain_fits=False, return just the summary and modal table.
     """
     time = prepared["time"]
-    n = prepared["raw"].shape[1]
+    n = prepared["difference"].shape[1]
     if (not isinstance(mode_min, (int, np.integer))
             or not isinstance(mode_max, (int, np.integer))
             or not 0 <= mode_min <= mode_max < n):
         raise ValueError("Select an inclusive integer DCT mode range within 0 … N−1.")
     modes = np.arange(mode_min, mode_max + 1)
-    coefficients = prepared["difference"][:, modes]
+    coefficients = prepared["difference"][:, mode_min:mode_max + 1]
     floor = prepared["floor"]
     rows, fits = [], []
     for index, mode in enumerate(modes):
@@ -77,7 +83,10 @@ def analyze_adaptive(prepared, mode_min, mode_max, *, min_samples=8, log_toleran
                              min_samples=min_samples, log_tolerance=log_tolerance,
                              empirical=empirical)
         fit, count = early["fit"], early["count"]
-        fits.append(fit)
+        if retain_fits:
+            fits.append(fit)
+        residual = np.log(np.abs(coefficients[:count, index])) - fit.log_fitted if fit else None
+        sse = np.sum(residual**2) if fit else np.nan
         rows.append(dict(
             mode=int(mode),
             wavelength_cm=200 * prepared["length"] / mode if mode else np.nan,
@@ -88,15 +97,9 @@ def analyze_adaptive(prepared, mode_min, mode_max, *, min_samples=8, log_toleran
             fit_samples=count,
             fit_start_s=float(time[0]) if fit else np.nan,
             fit_end_s=float(time[count - 1]) if fit else np.nan,
-            max_abs_log_residual=float(np.max(np.abs(
-                np.log(np.abs(coefficients[:count, index])) - fit.log_fitted
-            ))) if fit else np.nan,
-            rms_log_residual=float(np.sqrt(np.mean((
-                np.log(np.abs(coefficients[:count, index])) - fit.log_fitted
-            )**2))) if fit else np.nan,
-            residual_std_log=float(np.sqrt(np.sum((
-                np.log(np.abs(coefficients[:count, index])) - fit.log_fitted
-            )**2) / (count - 2))) if fit else np.nan,
+            max_abs_log_residual=float(np.max(np.abs(residual))) if fit else np.nan,
+            rms_log_residual=float(np.sqrt(sse / count)) if fit else np.nan,
+            residual_std_log=float(np.sqrt(sse / (count - 2))) if fit else np.nan,
             fit_policy="empirical" if empirical else "strict",
             status=fit.status if fit else early["reason"],
             window_reason=early["reason"],
@@ -157,6 +160,8 @@ def analyze_adaptive(prepared, mode_min, mode_max, *, min_samples=8, log_toleran
         theory_fastest_mode=prediction["fastest_mode"],
         theory_fastest_wavelength_cm=prediction["fastest_wavelength_cm"],
     )
+    if not retain_fits:
+        return dict(summary=summary, table=table)
     return dict(summary=summary, table=table, fits=fits, time=time, modes=modes,
                 coefficients=coefficients, floor=floor)
 
@@ -311,7 +316,7 @@ def phase_coordinates(summary, coordinates):
     return frame, titles
 
 
-def demo_sweep():
+def demo_sweep(*, raw_dct=True):
     """Small analytic sweep with directly excited growing and decaying cosines."""
     pairs, prepared = [], {}
     n, length = 256, 0.07
@@ -336,5 +341,5 @@ def demo_sweep():
             pairs.append(dict(run_id=run_id, reference_id=f"{run_id}-base", NU=nu, MU=mu,
                               psi_avg=0.03, seed=0, epsilon=1e-5, mode_min=1, mode_max=100,
                               status="ready"))
-            prepared[run_id] = prepare_pair(perturbed, base)
+            prepared[run_id] = prepare_pair(perturbed, base, raw_dct=raw_dct)
     return pairs, prepared

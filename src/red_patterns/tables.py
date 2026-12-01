@@ -260,6 +260,7 @@ def ridge_growth(
             prepared = prepare_pair(
                 read_modal_run(pair["perturbed_path"]),
                 read_modal_run(pair["equilibrium_path"]),
+                raw_dct=False,
             )
             high = min(mode_max, len(prepared["z"]) - 1)
             modal_rows = []
@@ -272,6 +273,7 @@ def ridge_growth(
                     min_samples=min_samples,
                     log_tolerance=log_tolerance,
                     empirical=empirical,
+                    retain_fits=False,
                 )
                 summary = result["summary"]
                 modal_rows = result["table"].to_dict("records")

@@ -9,27 +9,25 @@ with app.setup:
     import marimo as mo
     import pandas as pd
     from red_patterns.tables import read_condor_sweep, summarize_patterns, compare_runs
-    from red_patterns.measurements import (
-        MAX_WAVELENGTH_M,
-        compare_fields,
-        find_bands,
-        conservation,
-    )
-    from red_patterns.plots import (
-        sweep_heatmap,
-        comparison_figure,
-        field_figure,
-        conservation_figure,
-    )
+    from red_patterns.measurements import MAX_WAVELENGTH_M, compare_fields
+    from red_patterns.plots import sweep_heatmap, comparison_figure
     from red_patterns.runs import RunData
+    from red_patterns.single_run_view import app as single_run_view
 
 
 @app.cell
 def _():
-    source = mo.ui.text(
-        value=os.getenv("RP_TABLE", os.getenv("RP_SWEEP", "")),
+    _preset = os.getenv("RP_TABLE") or os.getenv("RP_SWEEP")
+    _path = Path(_preset).expanduser().resolve() if _preset else None
+    _default = _path if _path is not None and _path.exists() else None
+    source = mo.ui.file_browser(
+        initial_path=_default.parent if _default else Path.cwd(),
+        value=_default,
+        selection_mode="all",
+        filetypes=[".parquet"],
+        multiple=False,
+        restrict_navigation=False,
         label="Condor directory or result Parquet file",
-        full_width=True,
     )
     refresh = mo.ui.run_button(label="Refresh results")
     mo.vstack([mo.md("# Explore sweep results"), source, refresh])
@@ -39,9 +37,15 @@ def _():
 @app.cell
 def _(refresh, source):
     refresh.value
-    mo.stop(not source.value, mo.md("Choose a sweep directory or a Parquet table."))
-    _path = Path(source.value)
-    saved = pd.read_parquet(_path) if _path.is_file() else None
+    _selection = source.value
+    mo.stop(not _selection, mo.md("Choose a sweep directory or a Parquet table."))
+    _path = _selection[0].path
+    _is_directory = _selection[0].is_directory
+    mo.stop(
+        _is_directory and not (_path / "runs.jsonl").is_file(),
+        mo.md("Choose the sweep directory that contains `runs.jsonl`."),
+    )
+    saved = None if _is_directory else pd.read_parquet(_path)
     runs = read_condor_sweep(_path) if saved is None else None
     return runs, saved
 
@@ -85,7 +89,7 @@ def _(analysis, cutoff, frame, prominence, reference, runs, saved):
             prominence_fraction=prominence.value,
             max_wavelength_m=cutoff.value,
         )
-    mo.ui.table(table, selection=None)
+    mo.accordion({"Sweep measurements": mo.ui.table(table, selection=None)})
     return (table,)
 
 
@@ -172,49 +176,53 @@ def _(color, filter_col, group, table, tips, values, x, y):
 
 
 @app.cell
-def _(chart, view):
-    _selected = chart.apply_selection(view)
-    mo.stop(_selected.empty, mo.md("Select a cell to inspect its observations."))
+def _(chart, view, x):
+    mo.stop(
+        not chart.selections.get("cell", {}).get(x.value),
+        mo.md("Click a heatmap cell to inspect its run."),
+    )
+    selected = chart.apply_selection(view)
+    mo.stop(selected.empty, mo.md("This cell has no matching runs."))
     run_id = mo.ui.dropdown(
-        _selected.run_id.unique().tolist(),
-        value=_selected.run_id.iloc[0],
+        selected.run_id.unique().tolist(),
+        value=selected.run_id.iloc[0],
         label="Inspect matching run or pair",
     )
-    mo.vstack([run_id, mo.ui.table(_selected, selection=None)])
-    return (run_id,)
+    run_id
+    return run_id, selected
 
 
 @app.cell
-def _(run_id, table):
-    _row = table[table.run_id == run_id.value].iloc[0]
+async def _(run_id, selected):
+    _row = selected[selected.run_id == run_id.value].iloc[0]
     _path = _row.get("run_path", _row.get("perturbed_path"))
-    mo.stop(not _path or not Path(_path).is_file(), mo.md(str(_row["status"])))
-    _run = RunData.from_h5(_path)
+    mo.stop(
+        not isinstance(_path, (str, Path)) or not Path(_path).is_file(),
+        mo.md(str(_row["status"])),
+    )
+    _settings = {
+        key: _row[key]
+        for key in ("frame", "prominence_fraction", "max_wavelength_m")
+        if key in _row and pd.notna(_row[key])
+    }
+    if "frame" in _settings:
+        _settings["frame"] = int(_settings["frame"])
+    _settings.update(histogram=True, show_conservation=False)
+    _details = await single_run_view.embed(
+        defs={"run_path": _path, "view_settings": _settings}
+    )
+    _outputs = [_details.output]
     _ref = _row.get("reference_path", _row.get("equilibrium_path"))
-    if (
-        isinstance(_ref, str)
-        and Path(_ref).is_file()
-        and {"phi", "psi"}.intersection(_run.fields)
-    ):
+    if isinstance(_ref, (str, Path)) and Path(_ref).is_file():
         try:
-            _plot = comparison_figure(compare_fields(RunData.from_h5(_ref), _run))
+            _run = _details.defs["result"]
+            if {"phi", "psi"}.intersection(_run.fields):
+                _outputs.append(
+                    comparison_figure(compare_fields(RunData.from_h5(_ref), _run))
+                )
         except (ValueError, KeyError) as _error:
-            _plot = mo.md(str(_error))
-    elif {"phi", "psi"}.intersection(_run.fields):
-        _i = int(_row.get("frame", -1))
-        _psi = _run.load_psi()
-        _bands = find_bands(
-            _run.z,
-            _psi[_i],
-            initial_mean=_psi[0].mean(),
-            prominence_fraction=_row.get("prominence_fraction", 0.1),
-        )
-        _plot = field_figure(
-            _run, _psi, _i, _bands, _run.phi_frame(_i) if "phi" in _run.fields else None
-        )
-    else:
-        _plot = conservation_figure(_run.time, conservation(_run.read_diagnostics()))
-    _plot
+            _outputs.append(mo.md(str(_error)))
+    mo.vstack(_outputs)
     return
 
 

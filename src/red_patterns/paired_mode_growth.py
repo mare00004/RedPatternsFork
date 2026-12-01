@@ -32,6 +32,46 @@ def paired_response(positive, negative, epsilon):
     return delta, coefficients, float(floor)
 
 
+def _certified_prefix_end(values, time, floor, minimum, tolerance, empirical):
+    """Find an initial range whose residual checks provably pass."""
+    amplitude = np.abs(values)
+    invalid = np.flatnonzero((amplitude <= floor) | (np.sign(values) != np.sign(values[0])))
+    stop = int(invalid[0]) if invalid.size else len(values)
+    if stop <= minimum or not np.isfinite(floor) or floor < 0:
+        return minimum
+    t, a = time[:stop], amplitude[:stop]
+    if not np.all(np.isfinite(t)) or not np.all(np.isfinite(a)) or np.any(np.diff(t) <= 0):
+        return minimum
+    # The bound assumes every sample enters the regression and every prefix
+    # has resolved variation. Leave marginal cases to fit_log_mode.
+    precision = max(floor, 100 * np.finfo(float).eps * a.max())
+    if a.min() <= precision or np.ptp(a[:minimum]) <= precision:
+        return minimum
+    y = np.log(a)
+    if np.ptp(y[:minimum]) == 0:
+        return minimum
+    # Least squares on any prefix has SSE <= that of *any* fixed line on
+    # that prefix. Try the full secant and the initial trend so a late bend
+    # doesn't force individual checks of the entire linear segment.
+    # sqrt(SSE) also bounds the largest absolute residual in strict mode.
+    elapsed = t - t[0]
+
+    def squared_error_bound(endpoint):
+        line = y[0] + (elapsed / elapsed[endpoint]) * (y[endpoint] - y[0])
+        return np.cumsum((y - line) ** 2)[minimum - 1:]
+
+    counts = np.arange(minimum, stop + 1)
+    bound = np.sqrt(np.minimum(squared_error_bound(-1), squared_error_bound(minimum - 1)))
+    # Fall back to direct checks near a floating-point decision boundary.
+    bound += 128 * np.finfo(float).eps * max(1., np.abs(y).max()) * np.sqrt(counts)
+    if empirical:
+        bound /= np.sqrt(counts - 2)
+    uncertain = np.flatnonzero(~(bound < tolerance))
+    if uncertain.size:
+        return max(minimum, int(counts[uncertain[0]]) - 1)
+    return stop
+
+
 def early_prefix(values, time, *, floor=0., min_samples=8, log_tolerance=0.05,
                  empirical=False):
     """Extend the initial contiguous prefix until its first log-linear failure.
@@ -52,7 +92,8 @@ def early_prefix(values, time, *, floor=0., min_samples=8, log_tolerance=0.05,
     best = None
     count = 0
     reason = "All saved frames pass; no departure from log-linearity was detected."
-    for end in range(min_samples, len(time) + 1):
+    start = _certified_prefix_end(values, time, floor, min_samples, log_tolerance, empirical)
+    for end in range(start, len(time) + 1):
         v = values[:end]
         if np.any(np.abs(v) <= floor) or np.any(np.sign(v) != np.sign(v[0])):
             reason = "Stopped at a noise-floor sample or a sign change."

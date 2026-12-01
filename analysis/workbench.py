@@ -15,9 +15,8 @@ with app.setup:
     import tempfile
     import marimo as mo
     import matplotlib.pyplot as plt
-    import numpy as np
-    from red_patterns import measurements as measure, plots, sim
-    from red_patterns.runs import RunData
+    from red_patterns import sim
+    from red_patterns.single_run_view import app as single_run_view
     from red_patterns.phi import PHI_FIELD_TYPES
     from red_patterns.types import PhiType
 
@@ -278,145 +277,15 @@ def _(binary_path, launch, output_dir, simulation):
         if mo.app_meta().mode == "script":
             raise RuntimeError(_message) from _exc
         mo.stop(True, mo.callout(mo.md(_message), kind="danger"))
-    result = RunData.from_h5(_path)
-    return (result,)
+    run_path = _path
+    return (run_path,)
 
 
 @app.cell
-def _(result):
-    _saved = mo.md(f"Saved `{result.path}`")
-    mo.stop(
-        not {"psi", "phi"}.intersection(result.fields),
-        mo.vstack([_saved, mo.md("This run contains conservation diagnostics only.")]),
-    )
-    psi = result.load_psi()
-    amplitude_floor = (
-        100 * np.finfo(float).eps * np.sqrt(len(result.z)) * np.max(abs(psi))
-    )
-    time_slider = mo.ui.slider(
-        steps=result.time.tolist(),
-        value=float(result.time[-1]),
-        show_value=True,
-        disabled=result.n_saved == 1,
-        label="Saved time (s)",
-        full_width=True,
-    )
-    mo.vstack([_saved, time_slider])
-    return amplitude_floor, psi, time_slider
-
-
-@app.cell
-def _(result, time_slider):
-    frame = int(np.searchsorted(result.time, time_slider.value))
-    return (frame,)
-
-
-@app.cell
-def _(result):
-    prominence = mo.ui.number(
-        start=0, value=0.1, label="Prominence / initial full-tube mean ψ"
-    )
-    cutoff = mo.ui.number(
-        start=1e-8, value=measure.MAX_WAVELENGTH_M, label="Maximum band wavelength (m)"
-    )
-    rbc_colors = mo.ui.checkbox(value=True, label="Use custom RBC colors for ψ")
-    mode = mo.ui.slider(
-        1, len(result.z) - 1, value=1, show_value=True, label="DCT growth mode"
-    )
-    interval = mo.ui.range_slider(
-        steps=result.time.tolist(),
-        show_value=True,
-        disabled=result.n_saved == 1,
-        label="Fit interval (s)",
-    )
-    return cutoff, interval, mode, prominence, rbc_colors
-
-
-@app.cell
-def _(prominence, psi, result):
-    _initial_mean = psi[0].mean()
-    bands = [
-        measure.find_bands(
-            result.z,
-            profile,
-            initial_mean=_initial_mean,
-            prominence_fraction=prominence.value,
-        )
-        for profile in psi
-    ]
-    return (bands,)
-
-
-@app.cell
-def _(cutoff, psi, result):
-    cosine = measure.cosine_spectrum(result.z, psi, max_wavelength_m=cutoff.value)
-    fourier = measure.fourier_spectrum(result.z, psi, max_wavelength_m=cutoff.value)
-    return cosine, fourier
-
-
-@app.cell
-def _(bands, cosine, fourier, frame, prominence, psi, result):
-    _power, _ax = plt.subplots(layout="constrained")
-    plots.mode_power(_ax, cosine, fourier, frame)
-    _ax.set_title(f"Power at {result.time[frame]:g} s")
-    mo.vstack(
-        [
-            prominence,
-            plots.snapshot_figure(result, psi, frame, bands[frame]),
-            mo.accordion({"Power spectrum at the selected time": _power}),
-        ]
-    )
-    return
-
-
-@app.cell
-def _(bands, cosine, cutoff, fourier, frame, psi, rbc_colors, result):
-    _overview = plots.evolution_figure(
-        result, psi, cosine, fourier, [b["mean_spacing_m"] for b in bands], frame,
-        rbc_colors=rbc_colors.value,
-    )
-    mo.vstack([mo.hstack([cutoff, rbc_colors], justify="start"), _overview])
-    return
-
-
-@app.cell
-def _(amplitude_floor, cosine, frame, interval, mode, result):
-    _coefficients = cosine.coefficients[:, mode.value - 1]
-    _start, _end = interval.value
-    _fit = measure.fit_modal_growth(
-        result.time, _coefficients, start_s=_start, end_s=_end,
-        amplitude_floor=amplitude_floor,
-    )
-    _rates = plots.growth_rate_figure(
-        result.time, _coefficients, amplitude_floor, _fit, mode.value, frame
-    )
-    _details = plots.growth_figure(_fit)
-    _details.axes[0].set_xlim(_rates.axes[0].get_xlim())
-    mo.vstack(
-        [
-            mo.hstack([mode, interval], justify="start"),
-            _rates,
-            mo.accordion({"Log-amplitude fit and residuals": _details}),
-        ]
-    )
-    return
-
-
-@app.cell
-def _(bands, frame, result):
-    _gaps = plots.gap_figure(bands[frame], histogram=True)
-    _gaps.set_size_inches(12, 3.5)
-    _gaps.suptitle(f"Nearest-neighbor band spacing at {result.time[frame]:g} s")
-    mo.vstack([_gaps, mo.accordion({"Band measurements": bands[frame]})])
-    return
-
-
-@app.cell
-def _(result):
-    _metrics = measure.conservation(result.read_diagnostics())
-    _diagnostics = plots.conservation_figure(result.time, _metrics)
-    _diagnostics.suptitle("Conservation diagnostics")
-    _diagnostics
+async def _(run_path):
+    (await single_run_view.embed(
+        defs={"run_path": run_path, "view_settings": {"histogram": True}}
+    )).output
     return
 
 

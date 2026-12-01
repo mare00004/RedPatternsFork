@@ -80,3 +80,14 @@ def test_no_late_search_and_no_floor_filling():
     assert early_prefix(a, t)["fit"] is None
     a[0] = 100
     assert early_prefix(a, t)["fit"] is None
+
+
+def test_empirical_prefix_stops_even_when_full_trace_passes():
+    t = np.arange(300.)
+    log_amplitude = 0.01 * t
+    log_amplitude[30] += 1
+    # The single outlier is diluted enough to pass the full-window tolerance.
+    assert np.sqrt(1 / (len(t) - 2)) < 0.1
+    result = early_prefix(np.exp(log_amplitude), t, log_tolerance=0.1, empirical=True)
+    assert result["count"] == 30
+    assert result["fit"].rate == pytest.approx(0.01)
