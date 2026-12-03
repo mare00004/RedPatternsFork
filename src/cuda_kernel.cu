@@ -19,6 +19,9 @@ __global__ void CuKernelInte(double *phi, double *psi) {
     }
 
     psi[i] = d_cfg.run.DR * sum;
+    if (i == 0 || i == d_cfg.run.N - 1) {
+        psi[i] += d_cfg.model.psiWallContribution;
+    }
 }
 
 __device__ __forceinline__ int clampCellIndex(int idx, int N) {
@@ -60,6 +63,17 @@ __global__ void CuKernelTaylFace(
     const int im1 = clampCellIndex(f - 1, N);
     const int ip0 = clampCellIndex(f, N);
     const int ip1 = clampCellIndex(f + 1, N);
+
+    if (d_cfg.model.ridgeDisplacement) {
+        // Evaluate the same stencil in differences so a flat ridge gives
+        // exactly zero interaction at every face.
+        const double left = psi[im1] - psi[im2];
+        const double center = psi[ip0] - psi[im1];
+        const double right = psi[ip1] - psi[ip0];
+        const double third_num = (left - center) + (right - center);
+        I_face[f] = 0.5 * c1 * (24.0 * center - third_num) + 2.0 * c3 * third_num;
+        return;
+    }
 
     /*
      * Face-centered 4-point first derivative numerator:
@@ -271,8 +285,8 @@ __global__ void CuKernelComputeFluxFVM(
 
     const int fidx = j * (N + 1) + i;
 
-    // No-flux boundaries.
-    if (i == 0 || i == N) {
+    // No flux at the walls or outside a displacement ridge's neutral pair.
+    if (i == 0 || i == N || (d_cfg.model.ridgeDisplacement && j != N - i)) {
         J[fidx] = 0.0;
         if (faceVelocity != nullptr) {
             faceVelocity[fidx] = 0.0;
@@ -282,6 +296,22 @@ __global__ void CuKernelComputeFluxFVM(
 
     const int left = i - 1;
     const int right = i;
+    const double phi_left = phi[j * N + left];
+    const double phi_right = phi[j * N + right];
+
+    if (d_cfg.model.ridgeDisplacement) {
+        const double total = phi_left + phi_right;
+        const double displacement = total > 0.0
+                                        ? (0.5 * d_cfg.run.DZ) * ((phi_right - phi_left) / total)
+                                        : 0.0;
+        const double speed = -d_cfg.model.alpha * (RL / d_cfg.run.sysL) * displacement
+                             - d_cfg.model.beta * I_face[i];
+        if (faceVelocity != nullptr) {
+            faceVelocity[fidx] = speed;
+        }
+        J[fidx] = total * speed;
+        return;
+    }
 
     // Physical Percoll density p(z, t) at the face.
     const double p_face = p[i];
@@ -299,9 +329,6 @@ __global__ void CuKernelComputeFluxFVM(
     if (faceVelocity != nullptr) {
         faceVelocity[fidx] = v_face;
     }
-
-    const double phi_left = phi[j * N + left];
-    const double phi_right = phi[j * N + right];
 
     const double phi_up = (v_face > 0.0) ? phi_left : phi_right;
 

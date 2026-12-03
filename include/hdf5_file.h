@@ -17,6 +17,7 @@ typedef struct {
     hid_t dsetMass;
     const double *rho; // Host coordinates owned by runSim for the writer lifetime
     double dz, dr;
+    double wallMassPerArea;
     hid_t dsetTime;         // /time (time, )
     hid_t dsetPhi;          // /phi (time, N, N)
     hid_t dsetPsi;          // /psi (time, N)
@@ -28,7 +29,7 @@ typedef struct {
 } TSWriter;
 
 int loadConvKernelFile(const char *path, double **kernelValues, SimConfig *cfg);
-int loadInitialPhiFile(const char *path, double **phiValues, double *rho, const SimConfig *cfg);
+int loadInitialPhiFile(const char *path, double **phiValues, double *rho, SimConfig *cfg);
 int ts_create(
     TSWriter *w,
     const char *path,

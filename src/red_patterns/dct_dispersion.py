@@ -120,6 +120,12 @@ def validate_pair(perturbed, equilibrium):
     if not np.allclose(spacing, np.mean(spacing), rtol=1e-7, atol=1e-14):
         raise ValueError("DCT-II wavelengths require uniformly spaced z samples.")
     notes, differences = [], []
+    flux_modes = [
+        run["model"].get("flux_mode", "upwind") for run in (perturbed, equilibrium)
+    ]
+    flux_modes = [mode.decode() if isinstance(mode, bytes) else mode for mode in flux_modes]
+    if flux_modes[0] != flux_modes[1]:
+        differences.append("flux_mode")
     for group, keys in (("model", ("modelType", "gradientType", "alpha", "beta")),
                         ("variant", set(perturbed["variant"]) | set(equilibrium["variant"]))):
         for key in sorted(keys):

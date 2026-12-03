@@ -48,6 +48,13 @@ resolution, spatial spacing and density classes. Empty `store_fields=()`
 selects conservation diagnostics only. A local run and a Condor job use the
 same generation code and carry their validated specification inside `run.h5`.
 
+For fixed-pair ridge dynamics, use `sim.Taylor(nu, mu, ridge_displacement=True)`
+for both runs. Set the reference `phi_type` to `two_cell_linear_full_ridge`
+and the seeded run to `perturbed_two_cell_linear_full_ridge`, with
+`Gradient.LINEAR_FULL` and both wing widths set to zero. The generated command
+uses `--ridge-displacement`. Each interior class moves within its two neutral
+cells, and the solver stops if a step would move it past half a cell.
+
 ## Measure a run or sweep
 
 ```python

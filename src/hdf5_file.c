@@ -139,6 +139,8 @@ void writeConfig(hid_t file, const SimConfig *cfg) {
     }
     writeF64Attr(g_model, "alpha", cfg->model.alpha);
     writeF64Attr(g_model, "beta", cfg->model.beta);
+    writeStrAttr(g_model, "flux_mode", cfg->model.ridgeDisplacement ? "ridge_displacement" : "upwind");
+    writeF64Attr(g_model, "psi_wall_contribution", cfg->model.psiWallContribution);
     writeStrAttr(g_model, "phiSource", strlen(cfg->model.initialPhiFile) > 0 ? cfg->model.initialPhiFile : "internal");
 
     if (cfg->model.modelType == CONV) {
@@ -296,7 +298,69 @@ static int readAxis(hid_t file, const char *path, double *axis, int n) {
     return ok ? 0 : -1;
 }
 
-int loadInitialPhiFile(const char *path, double **phiValues, double *rho, const SimConfig *cfg) {
+static int validateRidgeDisplacement(hid_t file, const double *phi, const double *rho, SimConfig *cfg) {
+    const int N = cfg->run.N;
+    const double dr = rho[1] - rho[0];
+    const double *firstInteriorRow = phi + N;
+    const double total = firstInteriorRow[N - 2] + firstInteriorRow[N - 1];
+    const double psi = dr * total;
+    if (!isfinite(psi)) {
+        fprintf(stderr, "Ridge displacement requires a finite interior class total.\n");
+        return -1;
+    }
+
+    hid_t group = H5Gopen2(file, "/phi", H5P_DEFAULT);
+    if (group < 0)
+        return -1;
+    const char *wingAttrs[] = { "wing_z", "wing_r" };
+    int wingless = 1;
+    for (int i = 0; i < 2; ++i) {
+        double wing;
+        htri_t exists = H5Aexists(group, wingAttrs[i]);
+        if (exists < 0 || (exists > 0 && (readScalarAttr(group, wingAttrs[i], &wing) != 0 || wing != 0.0)))
+            wingless = 0;
+    }
+    double psiAvg;
+    htri_t hasPsiAvg = H5Aexists(group, "PSI");
+    int matchesPsiAvg = hasPsiAvg == 0 ||
+                       (hasPsiAvg > 0 && readScalarAttr(group, "PSI", &psiAvg) == 0 &&
+                        isfinite(psiAvg) && psiAvg >= 0.0 && fabs(psiAvg - psi) <= 1e-12 * psi);
+    H5Gclose(group);
+    if (!wingless) {
+        fprintf(stderr, "Ridge displacement requires zero initial wings.\n");
+        return -1;
+    }
+
+    for (int j = 0; j < N; ++j) {
+        const int face = N - j;
+        const double neutralDensity = 1115.0 - 30.0 * face / N;
+        if (fabs(rho[j] - neutralDensity) > 1e-9 * dr) {
+            fprintf(stderr, "Ridge displacement requires density rows aligned with their neutral faces.\n");
+            return -1;
+        }
+        for (int i = 0; i < N; ++i) {
+            if ((j == 0 || (i != face - 1 && i != face)) && phi[j * N + i] != 0.0) {
+                fprintf(stderr, "Ridge displacement requires phi supported on the two cells at each interior neutral face.\n");
+                return -1;
+            }
+        }
+        if (j > 0) {
+            const double rowTotal = phi[j * N + face - 1] + phi[j * N + face];
+            if (!isfinite(rowTotal) || fabs(rowTotal - total) > 1e-12 * total) {
+                fprintf(stderr, "Ridge displacement requires equal totals for all interior density classes.\n");
+                return -1;
+            }
+        }
+    }
+    if (!matchesPsiAvg) {
+        fprintf(stderr, "Ridge displacement requires each interior class total times DR to match PSI. Regenerate the input with ridge displacement enabled.\n");
+        return -1;
+    }
+    cfg->model.psiWallContribution = 0.5 * psi;
+    return 0;
+}
+
+int loadInitialPhiFile(const char *path, double **phiValues, double *rho, SimConfig *cfg) {
     int expectedN = cfg->run.N;
     double version, dr;
     hid_t file = -1;
@@ -361,9 +425,12 @@ int loadInitialPhiFile(const char *path, double **phiValues, double *rho, const 
 
     for (hsize_t i = 0; i < dims[0] * dims[1]; i++) {
         if (!isfinite(values[i]) || values[i] < 0.0) {
+            fprintf(stderr, "Initial phi weights must be finite and nonnegative.\n");
             goto cleanup;
         }
     }
+    if (cfg->model.ridgeDisplacement && validateRidgeDisplacement(file, values, rho, cfg) != 0)
+        goto cleanup;
 
     *phiValues = values;
     values = NULL;
@@ -481,6 +548,8 @@ int ts_create(
     w->rho = rho;
     w->dz = cfg->run.DZ;
     w->dr = cfg->run.DR;
+    // The fixed endpoint weights carry the neutral densities at both walls.
+    w->wallMassPerArea = (1085.0 + 1115.0) * cfg->model.psiWallContribution * w->dz;
     hid_t diag = H5Gcreate2(w->file, "diagnostics", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
     w->dsetVolume = createExtendableF64Dataset(diag, "rbc_volume_per_area", 1, (hsize_t[]){ 0 }, (hsize_t[]){ H5S_UNLIMITED }, (hsize_t[]){ 1024 });
     w->dsetMass = createExtendableF64Dataset(diag, "rbc_mass_per_area", 1, (hsize_t[]){ 0 }, (hsize_t[]){ H5S_UNLIMITED }, (hsize_t[]){ 1024 });
@@ -716,7 +785,7 @@ int ts_append(
         mass += w->rho[j] * row;
     }
     if (appendScalar(w->dsetVolume, w->t, volume * w->dz) ||
-        appendScalar(w->dsetMass, w->t, mass * w->dz * w->dr) ||
+        appendScalar(w->dsetMass, w->t, mass * w->dz * w->dr + w->wallMassPerArea) ||
         appendScalar(w->dsetTime, w->t, t))
         return -1;
 

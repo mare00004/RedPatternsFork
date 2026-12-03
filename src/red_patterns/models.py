@@ -319,6 +319,19 @@ class TaylorRun(BaseRun):
     variant: Literal[Variant.TAYLOR] = Variant.TAYLOR
     NU: float
     MU: float
+    ridge_displacement: bool = False
+
+    @model_validator(mode="after")
+    def validate_ridge_displacement(self) -> "TaylorRun":
+        if self.ridge_displacement:
+            params = self.phi.params
+            if self.gradient != Gradient.LINEAR_FULL:
+                raise ValueError("Ridge displacement requires a linear-full gradient.")
+            if not isinstance(params, TwoCellLinearFullRidgePhiParams):
+                raise ValueError("Ridge displacement requires a two-cell ridge.")
+            if params.wing_z or params.wing_r:
+                raise ValueError("Ridge displacement requires zero initial wings.")
+        return self
 
 
 class ConvRun(BaseRun):

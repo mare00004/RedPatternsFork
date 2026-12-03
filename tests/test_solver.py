@@ -7,6 +7,7 @@ Optionally set RED_PATTERNS_SANITIZER to the compute-sanitizer executable.
 
 import os
 import json
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 
@@ -16,13 +17,17 @@ import pytest
 
 
 @pytest.fixture
-def solver(tmp_path):
+def cuda_binary():
     executable = os.environ.get("RED_PATTERNS_BINARY")
     if not executable:
         pytest.skip("Set RED_PATTERNS_BINARY to run CUDA integration tests")
     binary = Path(executable).resolve()
     assert binary.is_file(), binary
+    return binary
 
+
+@pytest.fixture
+def solver(tmp_path, cuda_binary):
     def run(*, phi=None, rho=None, version=2, kernel=None, kernel_attrs=None, **options):
         directory = tmp_path / f"run-{len(list(tmp_path.iterdir()))}"
         directory.mkdir()
@@ -62,7 +67,7 @@ def solver(tmp_path):
             args.update({"use-taylor": None, "NU": None, "MU": None,
                          "use-convolution": True, "kernel-file": kernel_path})
         args.update(options)
-        command = [str(binary)]
+        command = [str(cuda_binary)]
         for key, value in args.items():
             for item in value if isinstance(value, tuple) else (value,):
                 if item is not None:
@@ -388,6 +393,83 @@ def test_default_grid_ridge_stationarity(solver):
     with h5py.File(out / "run.h5") as f:
         np.testing.assert_array_equal(f["fields/phi"][-1], phi)
         np.testing.assert_allclose(f["fields/psi"][:], 0.02, atol=5e-16)
+
+
+@pytest.mark.parametrize("n", [128, 256])
+def test_ridge_displacement_growth_rates(cuda_binary, tmp_path, n):
+    from red_patterns import sim
+    from red_patterns.dct_dispersion import analyze_modes, read_run
+    from red_patterns.jacobian import TaylorFVM, discrete_rates
+    from red_patterns.runs import RunData
+
+    # nu03-mu02 from the checked-in Taylor ridge stability sweep definition.
+    avg, alpha, beta, length, dt = 0.03, 2e-5, 7.4e23, 0.07, 0.005
+    c = beta * avg / (4 * alpha * (30 / length))
+    nu = -np.sqrt(np.linspace(0.5**2 * 1.8e-37 / c, 2.0**2 * 9.0e-37 / c, 15)[3])
+    mu = -np.linspace(1.8e-37, 9.0e-37, 15)[2]
+    reference = sim.Simulation(
+        grid=sim.Grid(n=n), model=sim.Taylor(nu, mu, ridge_displacement=True),
+        timing=sim.Timing(0.25, dt, 0.025), store_fields=("phi", "psi"),
+        initial=dict(phi_type="two_cell_linear_full_ridge", psi_avg=avg),
+    )
+    reference_path = reference.run_local(tmp_path / "reference", binary=cuda_binary)
+    equilibrium = read_run(reference_path)
+    assert equilibrium["model"]["flux_mode"] == "ridge_displacement"
+    assert equilibrium["model"]["psi_wall_contribution"] == pytest.approx(avg / 2)
+    np.testing.assert_allclose(equilibrium["psi"], avg, rtol=0, atol=5e-16)
+
+    fvm = TaylorFVM(n=n, length=length, nu=nu, mu=mu, alpha=alpha, beta=beta)
+    modes = (35, 100)
+    rates = np.log1p(dt * (discrete_rates(fvm, avg, modes) - alpha * 30 / length)) / dt
+    assert rates[0] > 0 > rates[1]
+    for mode, expected in zip(modes, rates):
+        measured = []
+        for epsilon, fields in ((1e-7, ("phi", "psi")), (5e-8, ("phi",))):
+            perturbed = replace(
+                reference, store_fields=fields,
+                initial=dict(
+                    reference.initial, phi_type="perturbed_two_cell_linear_full_ridge",
+                    epsilon=epsilon, seed=0, mode_min=mode, mode_max=mode,
+                ),
+            )
+            path = perturbed.run_local(tmp_path / f"mode-{mode}-{epsilon}", binary=cuda_binary)
+            run = RunData.from_h5(path)
+            totals = run.load_phi().sum(axis=2)
+            expected_totals = np.r_[0.0, np.full(n - 1, avg / (30 / n))]
+            np.testing.assert_allclose(totals, np.broadcast_to(expected_totals, totals.shape),
+                                       rtol=3e-14)
+            data = read_run(path)
+            np.testing.assert_allclose(run.psi_frame(0), data["psi"][0], atol=5e-16)
+            _, _, fits, _, _, _ = analyze_modes(data, equilibrium, len(run.time) - 1, mode, mode)
+            assert fits[0].status == "ok"
+            measured.append(fits[0].rate)
+        np.testing.assert_allclose(measured, expected, rtol=0, atol=2e-8)
+        assert measured[0] == pytest.approx(measured[1], abs=2e-8)
+
+
+def test_ridge_displacement_buoyancy_and_fixed_pair_limit(solver):
+    n = 32
+    rho = 1085.0 + np.arange(n) * (30 / n)
+    phi = np.zeros((n, n))
+    faces = np.arange(1, n)
+    rows = n - faces
+    phi[rows, faces - 1] = 0.1
+    phi[rows, faces] = 0.9
+    options = {"gradient": "linear-full", "ridge-displacement": True}
+    dt = 0.005
+    result, out = solver(phi=phi, rho=rho, T=dt, DT=dt, **options)
+    assert result.returncode == 0, result.stderr
+    with h5py.File(out / "run.h5") as handle:
+        final = handle["fields/phi"][-1]
+        ratio = (final[rows, faces] - final[rows, faces - 1]) / 0.8
+        np.testing.assert_allclose(ratio, 1 - dt * 2e-5 * 30 / 0.07, rtol=1e-14)
+        np.testing.assert_allclose(final.sum(axis=1), phi.sum(axis=1), rtol=1e-14)
+
+    result, out = solver(phi=phi, rho=rho, T=300, DT=300, **options)
+    assert result.returncode != 0
+    progress = json.loads((out / "progress.json").read_text())
+    assert progress["step"] == 0
+    assert "fixed-pair limit" in progress["error"]
 
 
 def test_existing_result_survives_new_run(solver, tmp_path):

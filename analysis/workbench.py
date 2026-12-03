@@ -89,16 +89,21 @@ def _():
     )
     nu = mo.ui.number(value=-4.0, step=1e-6, label="ν (×10⁻³⁰)")
     mu = mo.ui.number(value=-4.0, step=1e-6, label="μ (×10⁻³⁷)")
+    ridge_displacement = mo.ui.checkbox(label="Two-cell ridge displacement flux")
     kernel = mo.ui.text_area(
         value="{}", label="Nearest-neighbor kernel parameters (JSON)"
     )
     mo.vstack([mo.md("## Model"), mo.hstack([model, gradient], justify="start")])
-    return gradient, kernel, model, mu, nu
+    return gradient, kernel, model, mu, nu, ridge_displacement
 
 
 @app.cell
-def _(kernel, model, mu, nu):
-    mo.hstack([nu, mu], justify="start") if model.value == "Taylor" else kernel
+def _(kernel, model, mu, nu, ridge_displacement):
+    (
+        mo.hstack([nu, mu, ridge_displacement], justify="start", align="center")
+        if model.value == "Taylor"
+        else kernel
+    )
     return
 
 
@@ -178,13 +183,16 @@ def _(concentration, initial_type, variants, wing_r, wing_z):
 
 
 @app.cell
-def _(dt, duration, fields, gradient, initial, kernel, model, mu, n, nu, save):
+def _(dt, duration, fields, gradient, initial, kernel, model, mu, n, nu, ridge_displacement, save):
     simulation = sim.Simulation(
         grid=sim.Grid(n=int(n.value)),
         initial=initial,
         gradient=gradient.value,
         timing=sim.Timing(duration.value, dt.value, save.value),
-        model=sim.Taylor(nu.value * NU_SCALE, mu.value * MU_SCALE)
+        model=sim.Taylor(
+            nu.value * NU_SCALE, mu.value * MU_SCALE,
+            ridge_displacement=ridge_displacement.value,
+        )
         if model.value == "Taylor"
         else sim.Convolution(sim.NearestNeighborKernel(**json.loads(kernel.value))),
         store_fields=tuple(fields.value),
@@ -196,7 +204,10 @@ def _(dt, duration, fields, gradient, initial, kernel, model, mu, n, nu, save):
 def _(binary_path, output_dir, simulation):
     _output = output_dir or Path(".")
     with tempfile.TemporaryDirectory() as _preview:
-        _inputs = sim.write_inputs(simulation, _preview)
+        try:
+            _inputs = sim.write_inputs(simulation, _preview)
+        except ValueError as _error:
+            mo.stop(True, mo.callout(mo.md(str(_error)), kind="warn"))
         _planned = replace(
             _inputs,
             phi=_output / "phi.h5",

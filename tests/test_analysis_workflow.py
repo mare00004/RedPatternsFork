@@ -9,7 +9,7 @@ import pytest
 
 from red_patterns import sim
 from red_patterns.analyze_cli import main
-from red_patterns.dct_dispersion import read_run as read_modal_run
+from red_patterns.dct_dispersion import read_run as read_modal_run, validate_pair
 from red_patterns.finite_time_stability import analyze_adaptive, prepare_pair
 from red_patterns.measurements import (
     compare_fields,
@@ -20,7 +20,7 @@ from red_patterns.measurements import (
     fourier_spectrum,
     pattern_measurements,
 )
-from red_patterns.runs import RunData
+from red_patterns.runs import RunData, cli_args_from_run_h5
 from red_patterns.tables import (
     compare_runs,
     read_condor_sweep,
@@ -215,6 +215,58 @@ def test_ridge_growth_discovery_keeps_reference_families_separate(tmp_path):
     rows = pd.read_parquet(output)
     assert dict(zip(rows.run_id, rows.reference_id)) == {"displaced": "zero"}
     np.testing.assert_allclose(rows.growth_s_inv, 0.25, rtol=1e-11)
+
+
+def test_ridge_displacement_sweep_inputs_and_saved_dynamics(tmp_path):
+    n, avg = 64, 0.03
+    reference = sim.Simulation(
+        grid=sim.Grid(n), model=sim.Taylor(ridge_displacement=True),
+        initial=dict(phi_type="two_cell_linear_full_ridge", psi_avg=avg),
+    )
+    perturbed = replace(
+        reference,
+        initial=dict(
+            reference.initial, phi_type="perturbed_two_cell_linear_full_ridge",
+            epsilon=1e-5, seed=0, mode_min=35, mode_max=35,
+        ),
+    )
+    sim.write_sweep(tmp_path, {"ref": reference, "seeded": perturbed})
+    inputs = sim.write_inputs(perturbed, tmp_path / "input")
+    assert "--ridge-displacement" in sim.command_for_inputs(
+        inputs, binary="red-patterns", output=tmp_path / "output",
+    )
+    with h5py.File(inputs.phi) as f:
+        phi = f["phi/values"][:]
+        rho = f["phi/rho"][:]
+    faces = np.arange(1, n)
+    rows = n - faces
+    left, right = phi[rows, faces - 1], phi[rows, faces]
+    dr = rho[1] - rho[0]
+    np.testing.assert_allclose(dr * (left + right), avg, rtol=1e-14)
+    assert np.count_nonzero(phi) == 2 * (n - 1)
+    assert np.min(phi) == 0
+    displacement = 0.5 * reference.grid.dz * (right - left) / (right + left)
+    expected = 1e-5 * np.random.default_rng(0).normal() * np.sin(np.pi * 35 * faces / n)
+    np.testing.assert_allclose(displacement, expected, atol=1e-18)
+
+    psi = dr * phi.sum(axis=0)
+    psi[[0, -1]] += avg / 2
+    path = save_result(tmp_path, "seeded", perturbed, np.tile(psi, (6, 1)))
+    with h5py.File(path, "r+") as handle:
+        handle["coords/rho"][:] = rho
+        handle["config/model"].attrs.update(
+            flux_mode="ridge_displacement", psi_wall_contribution=avg / 2,
+        )
+        del handle["fields/psi"]
+        handle["fields/phi"][:] = phi
+    run = RunData.from_h5(path)
+    np.testing.assert_array_equal(run.psi_frame(0), psi)
+    np.testing.assert_array_equal(run.load_psi(), np.tile(psi, (6, 1)))
+    assert {"--ridge-displacement", f"--N={n}"} <= set(cli_args_from_run_h5(path))
+    data = read_modal_run(path)
+    mismatched = data | {"model": data["model"] | {"flux_mode": "upwind"}}
+    with pytest.raises(ValueError, match="different dynamics: flux_mode"):
+        validate_pair(data, mismatched)
 
 
 def test_known_spectra_peaks_and_slopes():

@@ -14,8 +14,8 @@ from pathlib import Path
 import h5py
 
 from .kernel import KernelConfig, compute_kernel, write_kernel_h5
-from .models import ConvRun, RunPayload, run_payload_adapter
-from .phi import phi_field_from_params
+from .models import ConvRun, RunPayload, TaylorRun, run_payload_adapter
+from .phi import TwoCellLinearFullRidgePhi, phi_field_from_params
 from .sweep_jobs import write_sweep_export
 from .types import Gradient
 
@@ -58,6 +58,7 @@ def build_cli_args(
     nu: float,
     mu: float,
     store_fields: tuple[str, ...] = ("phi", "psi", "percoll"),
+    ridge_displacement: bool = False,
 ) -> list[str]:
     """Assemble the ``red-patterns`` CLI. ``mode`` is ``"Taylor"`` or ``"Convolution"``."""
     args = [
@@ -75,6 +76,8 @@ def build_cli_args(
     args.extend(f"--store={field}" for field in store_fields)
     if mode == "Taylor":
         args.extend([f"--NU={nu}", f"--MU={mu}"])
+        if ridge_displacement:
+            args.append("--ridge-displacement")
     elif kernel_path is not None:
         args.append(f"--kernel-file={kernel_path}")
     return args
@@ -169,6 +172,7 @@ class Timing:
 class Taylor:
     nu: float = -4e-30
     mu: float = -4e-37
+    ridge_displacement: bool = False
 
 
 @dataclass(frozen=True)
@@ -235,7 +239,10 @@ class Simulation:
             "phi": {"params": params | geometry},
         }
         if isinstance(self.model, Taylor):
-            data.update(variant="taylor", NU=self.model.nu, MU=self.model.mu)
+            data.update(
+                variant="taylor", NU=self.model.nu, MU=self.model.mu,
+                ridge_displacement=self.model.ridge_displacement,
+            )
         elif isinstance(self.model, Convolution):
             kernel = self.model.kernel
             if isinstance(kernel, NearestNeighborKernel):
@@ -250,9 +257,10 @@ class Simulation:
         else:
             raise TypeError("Choose a Taylor or Convolution model.")
         spec = run_payload_adapter.validate_python(data)
-        errors = phi_field_from_params(spec.phi.params).validate()
-        if errors:
-            raise ValueError("; ".join(errors))
+        if not (isinstance(spec, TaylorRun) and spec.ridge_displacement):
+            errors = phi_field_from_params(spec.phi.params).validate()
+            if errors:
+                raise ValueError("; ".join(errors))
         return spec
 
     def run_local(self, directory, *, binary=None, run_id="local"):
@@ -287,9 +295,17 @@ def write_run_inputs(spec, directory):
         )
     phi = directory / "phi.h5"
     initial = phi_field_from_params(spec.phi.params)
-    initial.write_phi_h5(phi, initial.compute())
+    ridge_displacement = isinstance(spec, TaylorRun) and spec.ridge_displacement
+    if ridge_displacement:
+        assert isinstance(initial, TwoCellLinearFullRidgePhi)
+        result = initial.compute_ridge_displacement()
+    else:
+        result = initial.compute()
+    initial.write_phi_h5(phi, result)
     with h5py.File(phi, "r+") as handle:
         handle["run_spec"] = spec.model_dump_json()
+        if ridge_displacement:
+            handle["phi"].attrs["perturbation_method"] = "fixed_pair_split"
     kernel = None
     if isinstance(spec, ConvRun):
         kernel = directory / "kernel.h5"
@@ -315,6 +331,7 @@ def command_for_inputs(inputs, *, binary, output):
         storeTime=run.storeTime,
         nu=getattr(run, "NU", 0),
         mu=getattr(run, "MU", 0),
+        ridge_displacement=isinstance(run, TaylorRun) and run.ridge_displacement,
         store_fields=run.store_fields,
         phi_path=inputs.phi,
         kernel_path=inputs.kernel,

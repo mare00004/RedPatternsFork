@@ -136,8 +136,10 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
         arg_lit1("t", "use-taylor", "use taylor approximation");
     struct arg_dbl *cli_NU = arg_dbl1(NULL, "NU", "<double>", "interaction nu (required for Taylor)");
     struct arg_dbl *cli_MU = arg_dbl1(NULL, "MU", "<double>", "interaction mu (required for Taylor)");
+    struct arg_lit *cli_ridgeDisplacement = arg_lit0(
+        NULL, "ridge-displacement", "use fixed-pair displacement flux for a wingless two-cell linear-full ridge");
     struct arg_end *endTayl = arg_end(20);
-    void *argtableTayl[] = { cli_help, cli_tayl, cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_store, cli_outDir, cli_phiFile, cli_NU, cli_MU, endTayl };
+    void *argtableTayl[] = { cli_help, cli_tayl, cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_store, cli_outDir, cli_phiFile, cli_NU, cli_MU, cli_ridgeDisplacement, endTayl };
     int nErrorsTayl;
 
     // UNIQUE ARGUMENTS - for freeing argtables
@@ -156,6 +158,7 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
         cli_kernelFile,
         cli_NU,
         cli_MU,
+        cli_ridgeDisplacement,
         endDefault,
         endConv,
         endTayl
@@ -179,7 +182,7 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
     if (cli_help->count > 0) {
         void *argtableCommon[] = { cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_store, cli_outDir, cli_phiFile, endDefault };
         void *argsHelpConv[] = { cli_conv, cli_kernelFile, endConv };
-        void *argsHelpTayl[] = { cli_tayl, cli_NU, cli_MU, endTayl };
+        void *argsHelpTayl[] = { cli_tayl, cli_NU, cli_MU, cli_ridgeDisplacement, endTayl };
 
         arg_dstr_t ds = arg_dstr_create();
         printf("Explanation TODO\n");
@@ -223,6 +226,7 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
     } else if (nErrorsTayl == 0) {
         setCommonArguments(&commonArgs, cfg);
         cfg->model.modelType = TAYL;
+        cfg->model.ridgeDisplacement = cli_ridgeDisplacement->count > 0;
         if (cli_NU->count > 0) {
             cfg->model.variant.Tayl.NU = cli_NU->dval[0];
         }

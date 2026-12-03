@@ -167,6 +167,8 @@ class ModelParamsData:
     alpha: float
     beta: float
     variant: ConvVariant | TaylVariant  # Tagged-union payload selected by `modelType`.
+    flux_mode: str = "upwind"
+    psi_wall_contribution: float = 0.0
 
 
 @dataclass
@@ -221,10 +223,9 @@ class RunData:
                 if "psi" in self.fields:
                     self.psi = np.asarray(f["fields/psi"], dtype=np.float64)
                 elif "phi" in self.fields:
-                    dr = self.rho[1] - self.rho[0]
                     psi = np.empty((self.n_saved, self.z.size), dtype=np.float64)
                     for i, frame in enumerate(f["fields/phi"]):
-                        psi[i] = dr * frame.sum(axis=0, dtype=np.float64)
+                        psi[i] = self._psi_from_phi(frame)
                     self.psi = psi
                 else:
                     raise KeyError("Neither psi nor phi was saved")
@@ -245,6 +246,11 @@ class RunData:
             return self.phi[i]  # pyright: ignore[reportAny]
         return self.field_frame("phi", i)
 
+    def _psi_from_phi(self, phi: Array2F) -> Array1F:
+        psi = (self.rho[1] - self.rho[0]) * phi.sum(axis=0, dtype=np.float64)
+        psi[[0, -1]] += self.config.model.psi_wall_contribution
+        return psi
+
     def psi_frame(self, i: int) -> Array1F:
         if self.psi is not None:
             return self.psi[i]  # pyright: ignore[reportAny]
@@ -253,7 +259,7 @@ class RunData:
                 return np.asarray(f["fields/psi"][i], dtype=np.float64)
             if "phi" in self.fields:
                 phi = np.asarray(f["fields/phi"][i], dtype=np.float64)
-                return (self.rho[1] - self.rho[0]) * phi.sum(axis=0)
+                return self._psi_from_phi(phi)
             raise KeyError("Neither psi nor phi was saved")
 
     @classmethod
@@ -314,6 +320,8 @@ class RunData:
                 alpha=float(model_attrs["alpha"]),
                 beta=float(model_attrs["beta"]),
                 variant=variant,
+                flux_mode=str(model_attrs.get("flux_mode", "upwind")),
+                psi_wall_contribution=float(model_attrs.get("psi_wall_contribution", 0.0)),
             )
 
             config = RunConfig(
@@ -599,6 +607,8 @@ def cli_args_from_run_h5(
             args.append("--use-convolution")
         elif model_type == "TAYL":
             args.append("--use-taylor")
+            if model_attrs.get("flux_mode") == "ridge_displacement":
+                args.extend(["--ridge-displacement", f"--N={int(run_attrs['N'])}"])
         else:
             raise ValueError(f"Unknown modelType in {run_h5}: {model_type!r}")
 

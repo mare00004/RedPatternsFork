@@ -137,6 +137,10 @@ int deriveAndValidateOrDie(SimConfig *c) {
         fprintf(stderr, "Taylor NU and MU must be finite!\n");
         return -1;
     }
+    if (c->model.ridgeDisplacement && c->model.gradientType != LINEAR_FULL) {
+        fprintf(stderr, "--ridge-displacement requires --gradient=linear-full.\n");
+        return -1;
+    }
     if (strlen(c->model.initialPhiFile) > 0) {
         FILE *initialPhiFile = fopen(c->model.initialPhiFile, "rb");
         if (initialPhiFile == NULL) {

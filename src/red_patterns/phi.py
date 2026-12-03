@@ -310,6 +310,35 @@ def phi_linear_full_ridge(
     return phi
 
 
+def _sine_displacement_at_faces(
+    n_cells: int,
+    dz: float,
+    *,
+    epsilon: float,
+    seed: int,
+    mode_min: int,
+    mode_max: int,
+    coefficients: Array1F | None = None,
+) -> Array1F:
+    """Evaluate the seeded sine series on all faces, including the walls."""
+    length = n_cells * dz
+    modes = np.arange(mode_min, mode_max + 1, dtype=np.float64)
+    if coefficients is None:
+        coefficients = np.random.default_rng(seed).normal(size=modes.size)
+    coefficients = np.asarray(coefficients, dtype=np.float64)
+    if coefficients.shape != modes.shape or not np.all(np.isfinite(coefficients)):
+        raise ValueError("Need one finite displacement coefficient per mode.")
+    z_faces = np.arange(n_cells + 1, dtype=np.float64) * dz
+    displacement_faces = epsilon * np.sum(
+        coefficients[:, np.newaxis]
+        * np.sin(np.pi * modes[:, np.newaxis] * z_faces[np.newaxis, :] / length),
+        axis=0,
+    )
+    # The sine basis fixes both domain boundaries exactly, including roundoff.
+    displacement_faces[[0, -1]] = 0.0
+    return displacement_faces
+
+
 def _remap_phi_z_by_displacement(
     phi_0: Array2F,
     z: Array1F,
@@ -330,21 +359,11 @@ def _remap_phi_z_by_displacement(
         return phi_0.copy()
 
     dz = float(z[1] - z[0])
-    length = N_z * dz
-    modes = np.arange(mode_min, mode_max + 1, dtype=np.float64)
-    if coefficients is None:
-        coefficients = np.random.default_rng(seed).normal(size=modes.size)
-    coefficients = np.asarray(coefficients, dtype=np.float64)
-    if coefficients.shape != modes.shape or not np.all(np.isfinite(coefficients)):
-        raise ValueError("Need one finite displacement coefficient per mode.")
     z_faces = np.arange(N_z + 1, dtype=np.float64) * dz
-    displacement_faces = epsilon * np.sum(
-        coefficients[:, np.newaxis]
-        * np.sin(np.pi * modes[:, np.newaxis] * z_faces[np.newaxis, :] / length),
-        axis=0,
+    displacement_faces = _sine_displacement_at_faces(
+        N_z, dz, epsilon=epsilon, seed=seed, mode_min=mode_min,
+        mode_max=mode_max, coefficients=coefficients,
     )
-    # The sine basis fixes both domain boundaries exactly, including roundoff.
-    displacement_faces[[0, -1]] = 0.0
     mapped_faces = z_faces + displacement_faces
     if np.any(np.diff(mapped_faces) <= 0.0):
         raise ValueError("displacement map folds over on the exported z grid.")
@@ -1209,6 +1228,23 @@ class TwoCellLinearFullRidgePhi(PhiField):
         phi[rows, faces] = half
         return phi
 
+    def _ridge_face_displacements(self) -> Array1F:
+        return np.zeros(self.N + 1, dtype=np.float64)
+
+    def compute_ridge_displacement(self) -> PhiResult:
+        """Seed fixed neutral pairs whose wall half-weights are added by the solver."""
+        rho, z = self._build_axes()
+        faces = np.arange(1, self.N)
+        rows = self.N - faces
+        offset = self._ridge_face_displacements()[1:-1] / self.dz
+        if not np.all(np.abs(offset) <= 0.5):
+            raise ValueError("Ridge displacement seed exceeds the fixed-pair limit (half a cell).")
+        total = self.psi_avg / (rho[1] - rho[0])
+        phi = np.zeros((self.N, self.N), dtype=np.float64)
+        phi[rows, faces - 1] = total * (0.5 - offset)
+        phi[rows, faces] = total * (0.5 + offset)
+        return PhiResult(rho=rho, z=z, phi_values=phi)
+
     def _apply_wings(self, phi: Array2F) -> Array2F:
         masked = super()._apply_wings(phi)
         masked[np.count_nonzero(masked, axis=1) == 1, :] = 0.0
@@ -1492,6 +1528,12 @@ class PerturbedTwoCellLinearFullRidgePhi(
     @property
     def _displacement_length(self) -> float:
         return (self.N - 2 * self.wing_z) * self.dz
+
+    def _ridge_face_displacements(self) -> Array1F:
+        return _sine_displacement_at_faces(
+            self.N, self.dz, epsilon=self.epsilon, seed=self.seed,
+            mode_min=self.mode_min, mode_max=self.mode_max,
+        )
 
     def build(self, rho: Array1F, z: Array1F) -> Array2F:
         ridge = TwoCellLinearFullRidgePhi.build(self, rho, z)

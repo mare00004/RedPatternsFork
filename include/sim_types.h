@@ -63,6 +63,8 @@ typedef struct {
 typedef struct {
     ModelType modelType;
     GradientType gradientType;
+    int ridgeDisplacement;
+    double psiWallContribution;
     double alpha;
     double beta;
     char initialPhiFile[256];

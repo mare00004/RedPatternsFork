@@ -84,6 +84,8 @@ with app.setup:
 
     def compare_dynamics(perturbed, equilibrium):
         differences, missing = [], []
+        if perturbed["model"].get("flux_mode", b"upwind") != equilibrium["model"].get("flux_mode", b"upwind"):
+            differences.append("flux_mode")
         for key in ("gradientType", "alpha", "beta", "modelType"):
             if key not in perturbed["model"] or key not in equilibrium["model"]:
                 missing.append(key)

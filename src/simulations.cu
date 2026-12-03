@@ -455,9 +455,12 @@ int runSim(SimConfig &cfg) {
                 int invalidStep = 0;
                 checkCuda(cudaMemcpy(&invalidStep, d_invalidStep, sizeof(int), cudaMemcpyDeviceToHost));
                 if (invalidStep != 0) {
-                    const char *message = invalidStep == 1
-                                              ? "Time step violates the positivity/CFL bound; reduce DT"
-                                              : "Nonfinite field or flux encountered; reduce DT and check parameters";
+                    const char *message = "Nonfinite field or flux encountered; reduce DT and check parameters";
+                    if (invalidStep == 1) {
+                        message = cfg.model.ridgeDisplacement
+                                      ? "Ridge displacement exceeds the fixed-pair limit (half a cell); the step would move mass beyond its neutral pair"
+                                      : "Time step violates the positivity/CFL bound; reduce DT";
+                    }
                     fprintf(stderr, "%s\n", message);
                     cleanup();
                     return failRun(message, i, 0.0, 0.0, t);
