@@ -64,6 +64,26 @@ def _(result, time_slider):
 
 
 @app.cell
+def _(frame, result):
+    mo.stop("face_flux" not in result.fields)
+    _figures = plots.face_field_figures(
+        result, frame, "face_flux", "Face flux", "m⁴ kg⁻¹ s⁻¹"
+    )
+    mo.hstack(_figures, widths="equal", align="start")
+    return
+
+
+@app.cell
+def _(frame, result):
+    mo.stop("face_velocity" not in result.fields)
+    _figures = plots.face_field_figures(
+        result, frame, "face_velocity", "Face velocity", "m s⁻¹"
+    )
+    mo.hstack(_figures, widths="equal", align="start")
+    return
+
+
+@app.cell
 def _(result, view_settings):
     prominence = mo.ui.number(
         start=0,

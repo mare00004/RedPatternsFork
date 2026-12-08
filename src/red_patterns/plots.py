@@ -66,6 +66,55 @@ def snapshot_figure(run, psi, frame, bands):
     return fig
 
 
+def face_field_figures(run, frame, field, label, units):
+    values = run.field_frame(field, frame)
+    z_face = run.z_face
+    limit = np.max(np.abs(values[np.isfinite(values)]), initial=0.0) or 1.0
+    field_fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
+    image = ax.pcolormesh(
+        z_face,
+        run.rho,
+        values,
+        shading="nearest",
+        cmap="RdBu_r",
+        vmin=-limit,
+        vmax=limit,
+    )
+    ax.set(
+        xlabel="Face height (m)",
+        ylabel="Cell density (kg/m³)",
+        title=f"{label} at {run.time[frame]:g} s",
+    )
+    field_fig.colorbar(image, ax=ax, label=units)
+
+    phi_fig, phi_ax = plt.subplots(figsize=(6, 4), layout="constrained")
+    phi_map(phi_ax, run, run.phi_frame(frame))
+    phi_ax.set_title(f"φ with {label.lower()} arrows at {run.time[frame]:g} s")
+    density_indices = np.linspace(0, len(run.rho) - 1, min(12, len(run.rho)), dtype=int)
+    face_indices = np.linspace(0, len(z_face) - 1, min(16, len(z_face)), dtype=int)
+    arrow_z = z_face[face_indices]
+    samples = values[np.ix_(density_indices, face_indices)]
+    # Scale the longest possible arrow to the spacing between sampled faces.
+    arrow_length = 0.9 * np.min(np.diff(arrow_z))
+    horizontal = np.ma.masked_invalid(np.ma.masked_equal(samples, 0))
+    horizontal = (horizontal / limit) * arrow_length
+    phi_ax.quiver(
+        arrow_z,
+        run.rho[density_indices],
+        horizontal,
+        np.zeros_like(samples),
+        angles="xy",
+        scale_units="xy",
+        scale=1,
+        pivot="middle",
+        color="white",
+        edgecolor="black",
+        linewidth=0.35,
+        width=0.005,
+    )
+    return field_fig, phi_fig
+
+
 def gap_figure(bands, histogram=False):
     fig, axes = plt.subplots(
         1, 2 if histogram else 1, squeeze=False, layout="constrained"
