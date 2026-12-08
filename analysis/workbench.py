@@ -34,7 +34,7 @@ def _():
 
 @app.cell
 def _():
-    n = mo.ui.number(start=32, step=2, value=64, label="Grid cells")
+    n = mo.ui.dropdown([32, 64, 128, 256, 512, 1024, 2048], value=64, label="Grid cells")
     concentration = mo.ui.number(
         start=0, stop=1, step=0.001, value=0.02, label="Mean RBC fraction"
     )
