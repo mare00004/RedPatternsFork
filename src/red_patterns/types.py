@@ -25,6 +25,10 @@ class Gradient(StrEnum):
     LINEAR_FULL = "linear-full"
 
 
+DEFAULT_GRADIENT_LOW = 1070.0
+DEFAULT_GRADIENT_HIGH = 1130.0
+
+
 class PhiType(StrEnum):
     GAUSSIAN = "gaussian"
     GAUSSIAN_BLOB = "gaussian_blob"

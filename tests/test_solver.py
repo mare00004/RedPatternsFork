@@ -142,6 +142,51 @@ def test_percoll_is_evaluated_stored_and_used_at_faces(solver, n, gradient):
         np.testing.assert_array_equal(flux[:, :, [0, -1]], 0)
 
 
+@pytest.mark.parametrize("convolution", [False, True])
+@pytest.mark.parametrize("overrides, low, high", [
+    ({"gradient-low": 1080, "gradient-high": 1170}, 1080, 1170),
+    ({"gradient-low": 1090}, 1090, 1130),
+    ({"gradient-high": 1160}, 1070, 1160),
+    ({"gradient-low": 1110, "gradient-high": 1110}, 1110, 1110),
+])
+def test_linear_gradient_uses_configured_densities(solver, convolution, overrides, low, high):
+    kwargs = {"kernel": np.zeros(3)} if convolution else {}
+    baseline, baseline_out = solver(gradient="linear", store="percoll", **kwargs)
+    assert baseline.returncode == 0, baseline.stderr
+    result, out = solver(gradient="linear", store="percoll", **kwargs, **overrides)
+    assert result.returncode == 0, result.stderr
+
+    with h5py.File(baseline_out / "run.h5") as handle:
+        reference = handle["fields/percoll"][:]
+    with h5py.File(out / "run.h5") as handle:
+        attrs = handle["config/model"].attrs
+        assert attrs["gradient_low"] == low
+        assert attrs["gradient_high"] == high
+        p = handle["fields/percoll"][:]
+        np.testing.assert_array_equal(p[:, 0], high)
+        np.testing.assert_array_equal(p[:, -1], low)
+        midpoint = (low + high) / 2
+        np.testing.assert_array_equal(p[:, p.shape[1] // 2], midpoint)
+        expected = midpoint + ((high - low) / 60) * (reference - 1100)
+        np.testing.assert_allclose(p, expected, atol=1e-12, rtol=0)
+
+
+@pytest.mark.parametrize("overrides, message", [
+    ({"gradient-low": "nan"}, "must be finite"),
+    ({"gradient-high": "inf"}, "must be finite"),
+    ({"gradient-low": 0}, "must be finite"),
+    ({"gradient-low": 1140}, "must be finite"),
+    ({"gradient": "linear-full", "gradient-low": 1070}, "require --gradient=linear"),
+    ({"gradient": "sigmoid", "gradient-high": 1130}, "require --gradient=linear"),
+    ({"gradient": "zero", "gradient-high": 1130}, "require --gradient=linear"),
+])
+def test_linear_gradient_rejects_invalid_cli_options(solver, overrides, message):
+    result, out = solver(**({"gradient": "linear"} | overrides))
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert not (out / "run.h5").exists()
+
+
 def test_convolution_covers_last_coarse_cell(solver):
     result, out = solver(kernel=np.zeros(31))
     assert result.returncode == 0, result.stdout + result.stderr

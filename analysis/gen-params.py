@@ -89,10 +89,22 @@ def _():
                              seed=seed, epsilon=1e-6, mode_min=1, mode_max=16)
             experiments[f"{name}-seed{seed}"] = replace(ref, initial=displaced)
         """)
+    _linear_gradient = dedent("""\
+        # The low density is at the upper wall (z = 0.07 m).
+        # The high density is at the lower wall (z = 0).
+        # Each pair is in kg/m³. Add pairs to expand the sweep.
+        wall_densities = [(1070.0, 1130.0), (1080.0, 1120.0), (1060.0, 1140.0)]
+        base = sim.Simulation(grid=sim.Grid(n=64), gradient=sim.Gradient.LINEAR)
+        experiments = {
+            f"linear-{low:g}-{high:g}": replace(base, gradient_low=low, gradient_high=high)
+            for low, high in wall_densities
+        }
+        """)
     examples = {
         "Taylor ridge stability": ridge_grid,
         "Model comparison": _model_match,
         "Ridge perturbations": _small_grid + indent(_seed_loop, "        "),
+        "Linear gradient densities": _linear_gradient,
     }
     example = mo.ui.dropdown(
         list(examples),
@@ -156,6 +168,7 @@ def _(example, specifications):
         "Taylor ridge stability": "sweeps/taylor-ridge-15x15",
         "Model comparison": "sweeps/model-match",
         "Ridge perturbations": "sweeps/ridge-perturbations",
+        "Linear gradient densities": "sweeps/linear-gradient",
     }[example.value]
     _parent = mo.ui.file_browser(
         initial_path=Path.cwd(), selection_mode="directory", multiple=False,

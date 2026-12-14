@@ -59,6 +59,8 @@ def build_cli_args(
     mu: float,
     store_fields: tuple[str, ...] = ("phi", "psi", "percoll"),
     ridge_displacement: bool = False,
+    gradient_low: float | None = None,
+    gradient_high: float | None = None,
 ) -> list[str]:
     """Assemble the ``red-patterns`` CLI. ``mode`` is ``"Taylor"`` or ``"Convolution"``."""
     args = [
@@ -72,6 +74,10 @@ def build_cli_args(
         f"--phi-file={phi_path}",
         f"--out-dir={out_dir}",
     ]
+    if gradient_low is not None:
+        args.append(f"--gradient-low={gradient_low}")
+    if gradient_high is not None:
+        args.append(f"--gradient-high={gradient_high}")
     args.append("--store=none")
     args.extend(f"--store={field}" for field in store_fields)
     if mode == "Taylor":
@@ -207,6 +213,8 @@ class Simulation:
     gradient: Gradient = Gradient.LINEAR_FULL
     timing: Timing = Timing()
     store_fields: tuple[str, ...] = ("psi", "phi", "percoll")
+    gradient_low: float | None = None
+    gradient_high: float | None = None
 
     def specification(self, run_id="local") -> RunPayload:
         if self.grid.n < 32 or self.grid.n % 2:
@@ -236,6 +244,8 @@ class Simulation:
             "storeTime": self.timing.save_interval,
             "store_fields": self.store_fields,
             "gradient": self.gradient,
+            "gradient_low": self.gradient_low,
+            "gradient_high": self.gradient_high,
             "phi": {"params": params | geometry},
         }
         if isinstance(self.model, Taylor):
@@ -325,6 +335,8 @@ def command_for_inputs(inputs, *, binary, output):
         binary_path=binary,
         mode="Convolution" if isinstance(run, ConvRun) else "Taylor",
         gradient=run.gradient.value,
+        gradient_low=run.gradient_low,
+        gradient_high=run.gradient_high,
         N=run.N,
         t_final=run.T,
         dt=run.DT,

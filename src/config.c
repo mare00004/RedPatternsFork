@@ -43,6 +43,8 @@ void setDefaults(SimConfig *c) {
         .model = {
             .modelType = CONV,
             .gradientType = LINEAR,
+            .gradientLow = 1070.0,
+            .gradientHigh = 1130.0,
             .alpha = 2.0e-05, // (a * V) / ZETA
             .beta = 7.4e23,   // (2 PI) / (ZETA * V)
             .initialPhiFile = "",
@@ -83,7 +85,11 @@ int printConfig(SimConfig *c) {
     } else if (c->model.gradientType == LINEAR_FULL) {
         gradientName = "linear-full";
     }
-    printf("-> Using %s gradient", gradientName);
+    printf("-> Using %s gradient\n", gradientName);
+    if (c->model.gradientType == LINEAR) {
+        printf("\t-> Percoll density: %.17g kg/m^3 at bottom, %.17g kg/m^3 at top\n",
+            c->model.gradientHigh, c->model.gradientLow);
+    }
     if (strlen(c->model.initialPhiFile) > 0) {
         printf("\t-> initial phi file: %s\n", c->model.initialPhiFile);
     }
@@ -126,6 +132,12 @@ int deriveAndValidateOrDie(SimConfig *c) {
     }
     if (!(c->model.gradientType == LINEAR || c->model.gradientType == SIGMOID || c->model.gradientType == ZERO || c->model.gradientType == LINEAR_FULL)) {
         fprintf(stderr, "gradient has to be one of: linear, sigmoid, zero, linear-full!\n");
+        return -1;
+    }
+    if (c->model.gradientType == LINEAR &&
+        (!isfinite(c->model.gradientLow) || !isfinite(c->model.gradientHigh) ||
+            c->model.gradientLow <= 0.0 || c->model.gradientLow > c->model.gradientHigh)) {
+        fprintf(stderr, "Linear gradient densities must be finite and satisfy 0 < --gradient-low <= --gradient-high.\n");
         return -1;
     }
     if (!(c->model.modelType == CONV || c->model.modelType == TAYL)) {

@@ -130,6 +130,8 @@ void writeConfig(hid_t file, const SimConfig *cfg) {
     writeFixedStrAttr(g_model, "modelType", (cfg->model.modelType == CONV) ? "CONV" : "TAYL", 4);
     if (cfg->model.gradientType == LINEAR) {
         writeFixedStrAttr(g_model, "gradientType", "LINEAR", 6);
+        writeF64Attr(g_model, "gradient_low", cfg->model.gradientLow);
+        writeF64Attr(g_model, "gradient_high", cfg->model.gradientHigh);
     } else if (cfg->model.gradientType == SIGMOID) {
         writeFixedStrAttr(g_model, "gradientType", "SIGMOID", 7);
     } else if (cfg->model.gradientType == LINEAR_FULL) {

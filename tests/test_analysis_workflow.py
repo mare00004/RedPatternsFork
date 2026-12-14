@@ -69,6 +69,44 @@ def save_result(root, run_id, simulation, psi):
     return path
 
 
+@pytest.mark.parametrize("endpoints", [None, (1080.5, 1140.25)])
+def test_linear_gradient_config_and_cli_reconstruction(tmp_path, endpoints):
+    simulation = sim.Simulation(
+        grid=sim.Grid(64), initial={"phi_type": "linear_full_ridge", "psi_avg": 0.02}
+    )
+    path = save_result(tmp_path, "gradient", simulation, np.full((2, 64), 0.02))
+    with h5py.File(path, "r+") as handle:
+        attrs = handle["config/model"].attrs
+        attrs["gradientType"] = "LINEAR"
+        if endpoints is not None:
+            attrs.update(gradient_low=endpoints[0], gradient_high=endpoints[1])
+
+    model = RunData.from_h5(path).config.model
+    assert (model.gradient_low, model.gradient_high) == (endpoints or (1070, 1130))
+    args = cli_args_from_run_h5(path)
+    assert "--gradient=linear" in args
+    flags = [arg for arg in args if arg.startswith("--gradient-")]
+    assert flags == ([] if endpoints is None else ["--gradient-low=1080.5", "--gradient-high=1140.25"])
+
+
+def test_simulation_passes_linear_gradient_densities_to_preview_and_launch(tmp_path):
+    simulation = sim.Simulation(
+        gradient="linear",
+        gradient_low=1080.5,
+        gradient_high=1140.25,
+    )
+    inputs = sim.write_inputs(simulation, tmp_path)
+    command = {"binary": "red-patterns", "output": tmp_path}
+    args = sim.command_for_inputs(inputs, **command)
+    assert args == sim.cli_args(simulation, inputs, **command)
+    assert {"--gradient-low=1080.5", "--gradient-high=1140.25"} <= set(args)
+
+    with pytest.raises(ValueError, match="upper-wall Percoll density"):
+        replace(simulation, gradient_low=1150).specification()
+    with pytest.raises(ValueError, match="require the linear gradient"):
+        replace(simulation, gradient="linear-full").specification()
+
+
 @pytest.fixture
 def sweep(tmp_path):
     base = sim.Simulation(

@@ -6,6 +6,7 @@ from typing import Literal, TypeAlias
 import numpy as np
 from numpy.typing import NDArray
 from .formats import require_version
+from .types import DEFAULT_GRADIENT_HIGH, DEFAULT_GRADIENT_LOW
 import h5py
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
@@ -169,6 +170,8 @@ class ModelParamsData:
     variant: ConvVariant | TaylVariant  # Tagged-union payload selected by `modelType`.
     flux_mode: str = "upwind"
     psi_wall_contribution: float = 0.0
+    gradient_low: float | None = None
+    gradient_high: float | None = None
 
 
 @dataclass
@@ -300,6 +303,7 @@ class RunData:
                 storeTime=float(run_attrs["storeTime"]),
             )
 
+            linear = model_attrs["gradientType"] == "LINEAR"
             model = ModelParamsData(
                 modelType=model_type,
                 gradientType=(
@@ -322,6 +326,8 @@ class RunData:
                 variant=variant,
                 flux_mode=str(model_attrs.get("flux_mode", "upwind")),
                 psi_wall_contribution=float(model_attrs.get("psi_wall_contribution", 0.0)),
+                gradient_low=float(model_attrs.get("gradient_low", DEFAULT_GRADIENT_LOW)) if linear else None,
+                gradient_high=float(model_attrs.get("gradient_high", DEFAULT_GRADIENT_HIGH)) if linear else None,
             )
 
             config = RunConfig(
@@ -623,6 +629,9 @@ def cli_args_from_run_h5(
         grad = str(model_attrs.get("gradientType"))
         if grad == "LINEAR":
             args.append("--gradient=linear")
+            for attr, flag in (("gradient_low", "gradient-low"), ("gradient_high", "gradient-high")):
+                if attr in model_attrs:
+                    args.append(f"--{flag}={f64(model_attrs[attr])}")
         elif grad == "SIGMOID":
             args.append("--gradient=sigmoid")
         elif grad == "ZERO":

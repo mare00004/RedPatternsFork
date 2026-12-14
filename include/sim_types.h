@@ -63,6 +63,8 @@ typedef struct {
 typedef struct {
     ModelType modelType;
     GradientType gradientType;
+    double gradientLow;
+    double gradientHigh;
     int ridgeDisplacement;
     double psiWallContribution;
     double alpha;

@@ -170,6 +170,8 @@ docker run --rm --gpus all --volume "$PWD:/data" --workdir /data "$IMAGE" \
 | `--DT=SECONDS`             | Integration time step. Default `0.005`.                                                                                                              |
 | `--storeTime=SECONDS`      | Time between saves. Default `2.5`.                                                                                                                   |
 | `--gradient=MODE`          | Percoll density profile. Use `linear` (default), `sigmoid`, `zero`, or `linear-full`. `zero` disables buoyancy.                                      |
+| `--gradient-low=VALUE`     | Upper-wall Percoll density for `linear`, in kg/m³. Default `1070`.                                                                                  |
+| `--gradient-high=VALUE`    | Lower-wall Percoll density for `linear`, in kg/m³. Default `1130`.                                                                                  |
 | `-o`, `--out-dir=DIR`      | Existing directory for `run.h5`. Defaults to the current directory.                                                                                  |
 | `-s`, `--store=FIELD`      | Repeat to add `phi`, `psi`, `percoll`, `face-velocity`, or `face-flux`. Defaults to `phi` and `psi`. Use `--store=none` first to clear the defaults. |
 | `-c`, `--use-convolution`  | Use the convolution integral. Requires `--kernel-file`.                                                                                              |
@@ -177,6 +179,15 @@ docker run --rm --gpus all --volume "$PWD:/data" --workdir /data "$IMAGE" \
 | `-t`, `--use-taylor`       | Use the Taylor approximation. Requires `--NU` and `--MU`.                                                                                            |
 | `--NU=VALUE`, `--MU=VALUE` | Finite Taylor interaction coefficients ν and μ.                                                                                                      |
 | `--ridge-displacement`     | Taylor-only fixed-pair displacement flux. Requires `--gradient=linear-full` and a wingless two-cell ridge.                                           |
+
+For `linear`, height increases from the lower wall at `z = 0` to the upper
+wall at `z = sysL = 0.07 m`. The two options set the plateau densities at
+these walls and scale the slope of the central section with the density
+difference. You can override either value independently. Both densities must
+be finite and positive, and the low value must be at most the high value.
+Equal values give a flat Percoll profile with buoyancy still active. The
+resolved densities are saved as `gradient_low` and `gradient_high` attributes
+in `/config/model`.
 
 Convolution kernel files must include scalar attributes `DZ`, `subDiv`, and
 `spacing` on the `/kernel` group. `DZ` must match `0.07 / N`, `subDiv` must be

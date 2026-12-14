@@ -17,11 +17,17 @@ with app.setup:
     import matplotlib.pyplot as plt
     from red_patterns import sim
     from red_patterns.single_run_view import app as single_run_view
-    from red_patterns.phi import PHI_FIELD_TYPES
-    from red_patterns.types import PhiType
+    from red_patterns.phi import DEFAULT_GAUSSIAN_MU, PHI_FIELD_TYPES
+    from red_patterns.types import (
+        DEFAULT_GRADIENT_HIGH,
+        DEFAULT_GRADIENT_LOW,
+        Gradient,
+        PhiType,
+    )
 
     NU_SCALE = 1e-30
     MU_SCALE = 1e-37
+    DENSITY_G_ML_TO_KG_M3 = 1000.0
 
 
 @app.cell
@@ -56,13 +62,39 @@ def _():
 
 
 @app.cell
-def _(n):
-    variants = mo.ui.dictionary(
-        {
-            kind.value: mo.ui.dictionary(field.make_ui_controls(n=int(n.value)))
-            for kind, field in PHI_FIELD_TYPES.items()
-        }
+def _():
+    _default_grid = sim.Grid()
+    rho_min = mo.ui.number(
+        start=0.0,
+        step=0.1,
+        value=_default_grid.rho_center - _default_grid.rho_span / 2,
+        label="Minimum cell density (kg/m³)",
     )
+    rho_max = mo.ui.number(
+        start=0.0,
+        step=0.1,
+        value=_default_grid.rho_center + _default_grid.rho_span / 2,
+        label="Maximum cell density (kg/m³)",
+    )
+    mo.hstack([rho_min, rho_max], justify="start")
+    return rho_max, rho_min
+
+
+@app.cell
+def _(n):
+    _variants = {}
+    for _kind, _field in PHI_FIELD_TYPES.items():
+        _controls = _field.make_ui_controls(n=int(n.value))
+        if "gaussian_mu" in _controls:
+            _controls["gaussian_mu"] = mo.ui.number(
+                start=0.0,
+                stop=2.0,
+                step=0.00001,
+                value=DEFAULT_GAUSSIAN_MU / DENSITY_G_ML_TO_KG_M3,
+                label=r"$\mu_\rho$ (g/mL)",
+            )
+        _variants[_kind.value] = mo.ui.dictionary(_controls)
+    variants = mo.ui.dictionary(_variants)
     return (variants,)
 
 
@@ -87,6 +119,12 @@ def _():
         value="linear-full",
         label="Gradient",
     )
+    gradient_low = mo.ui.number(
+        start=0, value=DEFAULT_GRADIENT_LOW, label="Upper-wall density (kg/m³)"
+    )
+    gradient_high = mo.ui.number(
+        start=0, value=DEFAULT_GRADIENT_HIGH, label="Lower-wall density (kg/m³)"
+    )
     nu = mo.ui.number(value=-4.0, step=1e-6, label="ν (×10⁻³⁰)")
     mu = mo.ui.number(value=-4.0, step=1e-6, label="μ (×10⁻³⁷)")
     ridge_displacement = mo.ui.checkbox(label="Two-cell ridge displacement flux")
@@ -94,7 +132,17 @@ def _():
         value="{}", label="Nearest-neighbor kernel parameters (JSON)"
     )
     mo.vstack([mo.md("## Model"), mo.hstack([model, gradient], justify="start")])
-    return gradient, kernel, model, mu, nu, ridge_displacement
+    return gradient, gradient_high, gradient_low, kernel, model, mu, nu, ridge_displacement
+
+
+@app.cell
+def _(gradient, gradient_high, gradient_low):
+    (
+        mo.hstack([gradient_high, gradient_low], justify="start")
+        if gradient.value == Gradient.LINEAR
+        else None
+    )
+    return
 
 
 @app.cell
@@ -172,22 +220,41 @@ def _(directory):
 
 @app.cell
 def _(concentration, initial_type, variants, wing_r, wing_z):
+    _params = dict(variants.value[initial_type.value])
+    if _params.get("gaussian_mu") is not None:
+        _params["gaussian_mu"] *= DENSITY_G_ML_TO_KG_M3
     initial = dict(
         phi_type=initial_type.value,
         psi_avg=concentration.value,
         wing_r=wing_r.value,
         wing_z=wing_z.value,
-        **variants.value[initial_type.value],
+        **_params,
     )
     return (initial,)
 
 
 @app.cell
-def _(dt, duration, fields, gradient, initial, kernel, model, mu, n, nu, ridge_displacement, save):
+def _(
+    dt, duration, fields, gradient, gradient_high, gradient_low, initial, kernel,
+    model, mu, n, nu, rho_max, rho_min, ridge_displacement, save,
+):
+    _low, _high = rho_min.value, rho_max.value
+    mo.stop(
+        _low is None or _high is None
+        or not (math.isfinite(_low) and math.isfinite(_high) and 0 < _low < _high),
+        mo.callout("Enter positive, finite cell densities with minimum below maximum.", kind="warn"),
+    )
+    _linear = gradient.value == Gradient.LINEAR
     simulation = sim.Simulation(
-        grid=sim.Grid(n=int(n.value)),
+        grid=sim.Grid(
+            n=int(n.value),
+            rho_center=_low + (_high - _low) / 2,
+            rho_span=_high - _low,
+        ),
         initial=initial,
         gradient=gradient.value,
+        gradient_low=gradient_low.value if _linear else None,
+        gradient_high=gradient_high.value if _linear else None,
         timing=sim.Timing(duration.value, dt.value, save.value),
         model=sim.Taylor(
             nu.value * NU_SCALE, mu.value * MU_SCALE,

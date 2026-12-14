@@ -12,7 +12,16 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from .types import ClosureType, Gradient, KernelType, PDFType, PhiType, Variant
+from .types import (
+    DEFAULT_GRADIENT_HIGH,
+    DEFAULT_GRADIENT_LOW,
+    ClosureType,
+    Gradient,
+    KernelType,
+    PDFType,
+    PhiType,
+    Variant,
+)
 
 _DEFAULT_N = 256
 _DEFAULT_WING = 30
@@ -311,6 +320,20 @@ class BaseRun(BaseModel):
     gradient: Gradient
     phi: PhiGenerateParams
     store_fields: tuple[Literal["phi", "psi", "percoll", "face-flux", "face-velocity"], ...] = ("phi", "psi", "percoll")
+    gradient_low: Annotated[float, Field(gt=0)] | None = None
+    gradient_high: Annotated[float, Field(gt=0)] | None = None
+
+    @model_validator(mode="after")
+    def validate_gradient_densities(self) -> "BaseRun":
+        if self.gradient_low is None and self.gradient_high is None:
+            return self
+        if self.gradient != Gradient.LINEAR:
+            raise ValueError("Percoll density endpoints require the linear gradient.")
+        low = self.gradient_low if self.gradient_low is not None else DEFAULT_GRADIENT_LOW
+        high = self.gradient_high if self.gradient_high is not None else DEFAULT_GRADIENT_HIGH
+        if low > high:
+            raise ValueError("The upper-wall Percoll density must be at most the lower-wall density.")
+        return self
 
 
 class TaylorRun(BaseRun):

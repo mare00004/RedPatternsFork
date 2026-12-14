@@ -18,10 +18,12 @@ typedef struct {
     struct arg_file *outDir;
     struct arg_file *phiFile;
     struct arg_str *gradient;
+    struct arg_dbl *gradientLow;
+    struct arg_dbl *gradientHigh;
     struct arg_str *store;
 } CommonCLIArguments;
 
-void setCommonArguments(CommonCLIArguments *args, SimConfig *cfg) {
+static int setCommonArguments(CommonCLIArguments *args, SimConfig *cfg) {
     if (args->N->count > 0) {
         cfg->run.N = args->N->ival[0];
     }
@@ -50,7 +52,21 @@ void setCommonArguments(CommonCLIArguments *args, SimConfig *cfg) {
             cfg->model.gradientType = ZERO;
         } else if (strcmp(args->gradient->sval[0], "linear-full") == 0) {
             cfg->model.gradientType = LINEAR_FULL;
+        } else {
+            fprintf(stderr, "Unknown gradient '%s'.\n", args->gradient->sval[0]);
+            return -1;
         }
+    }
+    if (cfg->model.gradientType != LINEAR &&
+        (args->gradientLow->count > 0 || args->gradientHigh->count > 0)) {
+        fprintf(stderr, "--gradient-low and --gradient-high require --gradient=linear.\n");
+        return -1;
+    }
+    if (args->gradientLow->count > 0) {
+        cfg->model.gradientLow = args->gradientLow->dval[0];
+    }
+    if (args->gradientHigh->count > 0) {
+        cfg->model.gradientHigh = args->gradientHigh->dval[0];
     }
     if (args->store->count > 0) {
         for (int i = 0; i < args->store->count; i++) {
@@ -75,6 +91,7 @@ void setCommonArguments(CommonCLIArguments *args, SimConfig *cfg) {
             }
         }
     }
+    return 0;
 }
 
 int parseArguments(int argc, char **argv, SimConfig *cfg) {
@@ -96,7 +113,9 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
         "directory where simulation data is stored");
     struct arg_file *cli_phiFile =
         arg_file1(NULL, "phi-file", "<file>", "initial phi file");
-    struct arg_str *cli_gradient = arg_str0(NULL, "gradient", "linear|sigmoid|zero|linear-full", "Pressure gradient");
+    struct arg_str *cli_gradient = arg_str0(NULL, "gradient", "linear|sigmoid|zero|linear-full", "Percoll density profile (default: linear)");
+    struct arg_dbl *cli_gradientLow = arg_dbl0(NULL, "gradient-low", "<kg/m^3>", "upper-wall density for linear (z = sysL, default: 1070)");
+    struct arg_dbl *cli_gradientHigh = arg_dbl0(NULL, "gradient-high", "<kg/m^3>", "lower-wall density for linear (z = 0, default: 1130)");
     struct arg_str *cli_store = arg_strn(
         "s",
         "store",
@@ -113,13 +132,15 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
         .outDir = cli_outDir,
         .phiFile = cli_phiFile,
         .gradient = cli_gradient,
+        .gradientLow = cli_gradientLow,
+        .gradientHigh = cli_gradientHigh,
         .store = cli_store,
     };
 
     // TODO:
     // DEFAULT - ???
     struct arg_end *endDefault = arg_end(20);
-    void *argtableDefault[] = { cli_help, cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_outDir, cli_phiFile, endDefault };
+    void *argtableDefault[] = { cli_help, cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_gradientLow, cli_gradientHigh, cli_outDir, cli_phiFile, endDefault };
     int nErrorsDefault;
 
     // CONVOLUTION - Options that are only valid for the convolution branch
@@ -128,7 +149,7 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
     struct arg_file *cli_kernelFile =
         arg_file1(NULL, "kernel-file", "<file>", "external HDF5 convolution kernel file");
     struct arg_end *endConv = arg_end(20);
-    void *argtableConv[] = { cli_help, cli_conv, cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_store, cli_outDir, cli_phiFile, cli_kernelFile, endConv };
+    void *argtableConv[] = { cli_help, cli_conv, cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_gradientLow, cli_gradientHigh, cli_store, cli_outDir, cli_phiFile, cli_kernelFile, endConv };
     int nErrorsConv;
 
     // TAYLOR - Options that are only valid for the taylor branch
@@ -139,7 +160,7 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
     struct arg_lit *cli_ridgeDisplacement = arg_lit0(
         NULL, "ridge-displacement", "use fixed-pair displacement flux for a wingless two-cell linear-full ridge");
     struct arg_end *endTayl = arg_end(20);
-    void *argtableTayl[] = { cli_help, cli_tayl, cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_store, cli_outDir, cli_phiFile, cli_NU, cli_MU, cli_ridgeDisplacement, endTayl };
+    void *argtableTayl[] = { cli_help, cli_tayl, cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_gradientLow, cli_gradientHigh, cli_store, cli_outDir, cli_phiFile, cli_NU, cli_MU, cli_ridgeDisplacement, endTayl };
     int nErrorsTayl;
 
     // UNIQUE ARGUMENTS - for freeing argtables
@@ -152,6 +173,8 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
         cli_DT,
         cli_storeTime,
         cli_gradient,
+        cli_gradientLow,
+        cli_gradientHigh,
         cli_store,
         cli_outDir,
         cli_phiFile,
@@ -180,7 +203,7 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
     nErrorsTayl = arg_parse(argc, argv, argtableTayl);
 
     if (cli_help->count > 0) {
-        void *argtableCommon[] = { cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_store, cli_outDir, cli_phiFile, endDefault };
+        void *argtableCommon[] = { cli_N, cli_T, cli_DT, cli_storeTime, cli_gradient, cli_gradientLow, cli_gradientHigh, cli_store, cli_outDir, cli_phiFile, endDefault };
         void *argsHelpConv[] = { cli_conv, cli_kernelFile, endConv };
         void *argsHelpTayl[] = { cli_tayl, cli_NU, cli_MU, cli_ridgeDisplacement, endTayl };
 
@@ -217,14 +240,12 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
     }
 
     if (nErrorsDefault == 0 || nErrorsConv == 0) {
-        setCommonArguments(&commonArgs, cfg);
         cfg->model.modelType = CONV;
         if (cli_kernelFile->count > 0) {
             strncpy(cfg->model.variant.Conv.kernelFile, cli_kernelFile->filename[0], sizeof(cfg->model.variant.Conv.kernelFile) - 1);
             cfg->model.variant.Conv.kernelFile[sizeof(cfg->model.variant.Conv.kernelFile) - 1] = '\0';
         }
     } else if (nErrorsTayl == 0) {
-        setCommonArguments(&commonArgs, cfg);
         cfg->model.modelType = TAYL;
         cfg->model.ridgeDisplacement = cli_ridgeDisplacement->count > 0;
         if (cli_NU->count > 0) {
@@ -255,6 +276,8 @@ int parseArguments(int argc, char **argv, SimConfig *cfg) {
             goto exit;
         }
     }
+
+    exitCode = setCommonArguments(&commonArgs, cfg) != 0;
 
 exit:
     arg_freetable(argtableUnique,

@@ -2,24 +2,17 @@
 #include "parameters.h"
 #include "sim_types.h"
 
-// Physical Percoll density on N + 1 finite-volume faces, z_f = f * DZ.
-#define gradL 0.06                            // [m] tube length
-#define zShift ((d_cfg.run.sysL - gradL) / 2) // gradient spatial center
-
 /**********
  * LINEAR *
  **********/
 
-// constexpr double P = 18.0;
-// constexpr double P = 30.1;
 constexpr double offset = 0.002;
-// FIX: that shouldn't be hardcoded
-constexpr double R_min = -30.0;
-constexpr double R_max = 30.0;
+// Reference profile: the central slope is 30 kg/m^3 per system length,
+// and the plateaus are 30 kg/m^3 either side of the midpoint.
+constexpr double linearReferenceHalfSpan = 30.0;
 
 __device__ __forceinline__ double p_func(double x) {
-    // FIX: No magic numbers
-    const double DR = 30.0 / ((double)d_cfg.run.N);
+    const double DR = linearReferenceHalfSpan / ((double)d_cfg.run.N);
     const double L = d_cfg.run.L;
     const double DZ = d_cfg.run.DZ;
     const double P = (DR / DZ) * L;
@@ -27,33 +20,44 @@ __device__ __forceinline__ double p_func(double x) {
 }
 
 __device__ __forceinline__ double l_func(double x) {
-    // FIX: No magic numbers
-    const double DR = 30.0 / ((double)d_cfg.run.N);
+    const double DR = linearReferenceHalfSpan / ((double)d_cfg.run.N);
     const double L = d_cfg.run.L;
     const double DZ = d_cfg.run.DZ;
     const double P = (DR / DZ) * L;
     const double wingL = d_cfg.run.wingL;
     const double t = offset - wingL;
-    const double a = ((P / 2.0) + R_min - ((P / L) * t)) / (t * t);
+    const double a = ((P / 2.0) - linearReferenceHalfSpan - ((P / L) * t)) / (t * t);
     const double dx = x - wingL;
     return a * (dx * dx) + (P / L) * dx - (P / 2.0);
 }
 
-__device__ __forceinline__ double piecewise_func(double x) {
+__device__ __forceinline__ double linear_density(double x) {
     const double wingL = d_cfg.run.wingL;
     const double sysL = d_cfg.run.sysL;
+    const double high = d_cfg.model.gradientHigh;
+    const double low = d_cfg.model.gradientLow;
 
     if (x <= offset) {
-        return R_min;
-    } else if ((offset < x) && (x <= wingL)) {
-        return l_func(x);
-    } else if ((wingL < x) && (x < (sysL - wingL))) {
-        return p_func(x - wingL);
-    } else if ((sysL - wingL <= x) && (x < (sysL - offset))) {
-        return -l_func(sysL - x);
-    } else {
-        return R_max;
+        return high;
     }
+    if (x >= sysL - offset) {
+        return low;
+    }
+
+    double deviation;
+    if (x <= wingL) {
+        deviation = l_func(x);
+    } else if (x < sysL - wingL) {
+        deviation = p_func(x - wingL);
+    } else {
+        deviation = -l_func(sysL - x);
+    }
+
+    const double span = high - low;
+    const double midpoint = low + 0.5 * span;
+    const double scale = span / (2.0 * linearReferenceHalfSpan);
+    // z increases upward, so density decreases as the deviation increases.
+    return midpoint - scale * deviation;
 }
 
 __global__ void CuKernelGradLinear(double *p) {
@@ -64,9 +68,7 @@ __global__ void CuKernelGradLinear(double *p) {
 
     const double dz = d_cfg.run.DZ;
     const double z = (double)idx * dz;
-    // Store the physical Percoll density p = P0 + Q. The flipped z axis runs
-    // upward, so the physical density decreases with z.
-    p[idx] = P0 - piecewise_func(z);
+    p[idx] = linear_density(z);
 }
 
 /*****************
