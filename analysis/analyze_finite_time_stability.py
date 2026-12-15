@@ -475,8 +475,20 @@ def _(axis_titles, contour_levels, modal_summary, overlay_data, phase_data):
         ]
         _scale = alt.Scale(scheme="viridis")
         if metric == "max_growth_s_inv":
-            _limit = max(float(_valid[metric].abs().max()), 1e-12) if len(_valid) else 1.0
-            _scale = alt.Scale(scheme="redblue", domain=[-_limit, _limit], domainMid=0, reverse=True)
+            _rates = _valid[metric]
+            _low, _high = (float(_rates.min()), float(_rates.max())) if len(_rates) else (0.0, 0.0)
+            if _low == _high:
+                _low, _high = (min(_low, 0.0), max(_high, 0.0)) if _low else (-1.0, 1.0)
+            # Keep zero finite and give typical small rates room beside large outliers.
+            _magnitudes = _rates[_rates != 0].abs()
+            _constant = float(_magnitudes.median()) / 3 if len(_magnitudes) else 1.0
+            _mixed = _low < 0 < _high
+            _scale = alt.Scale(
+                type="symlog", constant=_constant, nice=False, zero=False,
+                domain=[_low, 0, _high] if _mixed else [_low, _high],
+                scheme="redblue" if _mixed else ("blues" if _high <= 0 else "reds"),
+                reverse=_low < 0,
+            )
         _fields = ["x_low", "x_high", "y_low", "y_high", "measurement_available", "render_value"]
         _fields.extend(tip.to_dict()["field"] for tip in _tooltips)
         _records = alt.utils.sanitize_pandas_dataframe(
@@ -543,7 +555,9 @@ def _(axis_titles, contour_levels, modal_summary, overlay_data, phase_data):
     )
     mo.vstack([phase_heatmap,
                mo.md("**Click a cell in either map to inspect its run below.** Double-click to clear. "
-                     "On the rate map, red means a positive slope and blue a negative slope. "
+                     "The rate map uses a symmetric log scale to reveal small differences near zero. "
+                     "Red shows growth and blue shows decay. Colors adapt to the visible range, "
+                     "and the legend and tooltips show rates in s⁻¹. "
                      "Grey means no value is available: on the wavelength map this also includes "
                      "runs with no positive fitted slope."),
                mo.accordion({
